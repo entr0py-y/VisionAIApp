@@ -73,6 +73,16 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         }
     }
 
+    /** Says [text] after whatever is already being said, for answers that arrive a sentence at a time. */
+    fun speakNext(text: String) {
+        if (!isInitialized) {
+            pendingText = listOfNotNull(pendingText, text).joinToString(" ")
+            return
+        }
+        val id = "TTS_NEXT_${System.nanoTime()}"
+        tts?.speak(text, TextToSpeech.QUEUE_ADD, Bundle().apply { putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, id) }, id)
+    }
+
     fun stop() {
         if (isInitialized) {
             tts?.stop()

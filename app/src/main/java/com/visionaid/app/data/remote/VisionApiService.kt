@@ -20,7 +20,7 @@ interface VisionApiService {
     suspend fun signup(@Body body: LoginRequest): Response<AuthResponse>
 
     @POST("api/ai/chat")
-    suspend fun chat(@Body body: ChatRequest): Response<ResponseBody>
+    suspend fun chat(@Body body: ChatRequest, @Header("X-Skip-Laptop") skipLaptop: String? = null): Response<ResponseBody>
 
     @POST("api/ai/classify")
     suspend fun classify(@Body body: ClassifyRequest): Response<ClassifyResponse>

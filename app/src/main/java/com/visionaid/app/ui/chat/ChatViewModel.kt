@@ -18,6 +18,11 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
 import com.visionaid.app.data.remote.AiPipeline
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import com.visionaid.app.data.remote.EngineException
+import com.visionaid.app.data.remote.Laptop
+import com.google.gson.Gson
 import com.visionaid.app.data.remote.PipelineSettings
 import com.visionaid.app.data.model.ChatMessageItem
 import com.visionaid.app.data.model.ChatRequest
@@ -622,7 +627,10 @@ class ChatViewModel(
             val history = past.map { ChatMessageItem(role = if (it.sender == "user") "user" else "assistant", content = it.text) }
             val persona = PipelineSettings.persona
             val req = ChatRequest(message = text, history = history, persona = persona, systemPrompt = Personas.style(persona))
-            val response = apiService.chat(req)
+            val engine = PipelineSettings.pipeline
+            if (engine.onLaptop && streamFromLaptop(engine, req)) return
+            // The laptop was already tried above, so this goes straight to Groq.
+            val response = apiService.chat(req, skipLaptop = if (engine.onLaptop) "1" else null)
             if (response.isSuccessful && response.body() != null) {
                 val rawStr = response.body()!!.string()
                 val aiText = try {
@@ -641,6 +649,89 @@ class ChatViewModel(
             say("I couldn't connect. Check the internet and try again.")
         } finally {
             _uiState.update { it.copy(isProcessing = false) }
+        }
+    }
+
+    /**
+     * Asks the laptop and speaks each sentence as soon as it is complete, instead of waiting for the
+     * whole answer. Returns false if nothing came back, so the caller can ask Groq instead.
+     */
+    private suspend fun streamFromLaptop(engine: AiPipeline, req: ChatRequest): Boolean {
+        val id = UUID.randomUUID().toString()
+        val speaker = SentenceSpeaker()
+        var shown = ""
+        fun show(text: String) {
+            shown = text
+            _uiState.update { state ->
+                val i = state.messages.indexOfFirst { it.id == id }
+                val updated = if (i >= 0) state.messages.toMutableList().also { it[i] = it[i].copy(text = text) }
+                else state.messages + ChatMessage(id = id, sender = "ai", text = text)
+                state.copy(messages = updated)
+            }
+        }
+        return try {
+            val full = withContext(Dispatchers.IO) {
+                var sofar = ""
+                Laptop.streamChat(engine, Gson().toJson(req)) { piece ->
+                    sofar += piece
+                    speaker.add(piece)
+                    show(sofar)
+                }
+            }
+            if (full.isNotBlank()) show(full)
+            speaker.finish(full)
+            PipelineSettings.report("${engine.label} answered the last request.")
+            true
+        } catch (e: Exception) {
+            val reason = (e as? EngineException)?.message ?: "${engine.label} could not be reached"
+            Log.w("ChatViewModel", "Laptop stream failed: $reason", e)
+            if (speaker.started) {
+                // Part of the answer was already said; don't start over with a different one.
+                speaker.finish(shown)
+                PipelineSettings.report("$reason, so the last answer was cut short.")
+                true
+            } else {
+                PipelineSettings.report("$reason, so Groq answered the last request.")
+                false
+            }
+        }
+    }
+
+    /** Speaks text that arrives in pieces, one complete sentence at a time. */
+    private inner class SentenceSpeaker {
+        private val buffer = StringBuilder()
+        private var spokenUpTo = 0
+        var started = false
+            private set
+
+        private val sentenceEnd = Regex("""[.!?…](?=\s)|\n""")
+
+        fun add(piece: String) {
+            buffer.append(piece)
+            while (true) {
+                val rest = buffer.substring(spokenUpTo)
+                val end = sentenceEnd.findAll(rest).firstOrNull { it.range.last + 1 >= 12 } ?: return
+                val sentence = rest.substring(0, end.range.last + 1)
+                spokenUpTo += sentence.length
+                say(sentence)
+            }
+        }
+
+        /** Says whatever is left. [full] is the final text, which can differ slightly from the pieces. */
+        fun finish(full: String) {
+            if (!started) {
+                if (full.isNotBlank()) say(full)
+                return
+            }
+            val rest = if (full.startsWith(buffer.substring(0, spokenUpTo))) full.substring(spokenUpTo) else buffer.substring(spokenUpTo)
+            say(rest)
+        }
+
+        private fun say(text: String) {
+            val clean = sanitizeForSpeech(text)
+            if (clean.isBlank()) return
+            if (started) ttsManager.speakNext(clean) else ttsManager.speak(clean)
+            started = true
         }
     }
 

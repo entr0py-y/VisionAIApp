@@ -149,6 +149,36 @@ object Laptop {
     fun forward(engine: AiPipeline, path: String, body: String): String =
         call(engine, Request.Builder().url(url(path)).post(body.toRequestBody(json)))
 
+    /**
+     * Streams a chat answer from the laptop. [onText] gets each new piece as it is written, so the
+     * phone can start speaking early. Returns the whole answer, or throws if the laptop fails.
+     */
+    fun streamChat(engine: AiPipeline, body: String, onText: (String) -> Unit): String {
+        val key = PipelineSettings.laptopKey.ifBlank { throw EngineException("No laptop access key is set") }
+        val request = Request.Builder().url(url("/api/ai/chat/stream"))
+            .header("X-Access-Key", key).header("x-ai-pipeline", engine.id)
+            .post(body.toRequestBody(json)).build()
+        try {
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw EngineException(if (response.code == 401) "The laptop's access key is wrong" else "The laptop answered with error ${response.code}")
+                }
+                val source = response.body?.source() ?: throw EngineException("The laptop sent nothing")
+                while (true) {
+                    val line = source.readUtf8Line() ?: break
+                    if (line.isBlank()) continue
+                    val o = JsonParser.parseString(line).asJsonObject
+                    o.get("delta")?.asString?.let(onText)
+                    o.get("error")?.asString?.let { throw EngineException(it) }
+                    if (o.get("done")?.asBoolean == true) return o.get("text")?.asString.orEmpty()
+                }
+                throw EngineException("The laptop stopped before finishing the answer")
+            }
+        } catch (e: java.io.IOException) {
+            throw EngineException("Can't reach your laptop. Check it's on, on the same Wi-Fi, and running the laptop server")
+        }
+    }
+
     /** Asks the laptop whether this engine is ready. Returns a short status or throws with the reason. */
     fun check(engine: AiPipeline): String {
         val status = JsonParser.parseString(call(engine, Request.Builder().url(url("/api/app/status?retry=1")).get())).asJsonObject
@@ -164,12 +194,15 @@ object Laptop {
  * before, so the user still gets an answer.
  */
 class PipelineInterceptor : Interceptor {
+    companion object { const val SKIP_HEADER = "X-Skip-Laptop" }
     private val gson = Gson()
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         val engine = PipelineSettings.pipeline
         val path = request.url.encodedPath
+        // Set when the phone already tried the laptop for this question and is now asking Groq.
+        if (request.header(SKIP_HEADER) != null) return chain.proceed(request.newBuilder().removeHeader(SKIP_HEADER).build())
         if (!engine.onLaptop || (path != "/api/ai/chat" && path != "/api/vision")) return chain.proceed(request)
 
         return try {

@@ -2,6 +2,7 @@ package com.visionaid.app.domain.router
 
 import android.util.Log
 import com.visionaid.app.data.model.ClassifyRequest
+import com.visionaid.app.data.remote.PipelineSettings
 import com.visionaid.app.data.remote.VisionApiService
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withTimeout
@@ -33,6 +34,9 @@ class RouterEngine(private val apiService: VisionApiService) {
             navMatch != null -> IntentAction.Navigation(text, navMatch.groupValues[1].trim())
             locationRegex.containsMatchIn(text) -> IntentAction.LocationInfo(text)
             !pregenResponse.isNullOrBlank() -> IntentAction.GeneralChat(text, pregenResponse)
+            // With the laptop answering, skip the cloud round trip: camera and directions are
+            // already caught above, everything else is a chat question.
+            PipelineSettings.pipeline.onLaptop -> IntentAction.GeneralChat(text, pregenResponse)
             else -> {
                 // Remote Fallback
                 try {
