@@ -13,9 +13,11 @@ object NetworkClient {
     val okHttpClient: OkHttpClient by lazy {
         val logging = HttpLoggingInterceptor().apply {
             level = HttpLoggingInterceptor.Level.BODY
+            redactHeader("X-Access-Key")
         }
         
         OkHttpClient.Builder()
+            .addInterceptor(PipelineInterceptor())
             .addInterceptor(logging)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)

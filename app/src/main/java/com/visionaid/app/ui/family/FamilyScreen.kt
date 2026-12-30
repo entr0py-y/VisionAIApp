@@ -32,8 +32,6 @@ fun FamilyScreen(viewModel: FamilyViewModel, username: String) {
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Text("Family & Emergency", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-
         // Big Red SOS Button
         Button(
             onClick = { viewModel.sendEmergencySos(context, username) },
@@ -53,6 +51,15 @@ fun FamilyScreen(viewModel: FamilyViewModel, username: String) {
                     fontSize = 18.sp
                 )
             }
+        }
+
+        if (!uiState.lastSosStatus.isNullOrBlank()) {
+            Text(
+                text = uiState.lastSosStatus!!,
+                color = if (uiState.lastSosStatus!!.contains("sent")) Color(0xFF00E676) else MaterialTheme.colorScheme.primary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
 
         Spacer(modifier = Modifier.height(8.dp))
@@ -85,7 +92,7 @@ fun FamilyScreen(viewModel: FamilyViewModel, username: String) {
             },
             confirmButton = {
                 TextButton(onClick = { 
-                    viewModel.addMember(name, phone)
+                    viewModel.addMember(name, phone, context)
                     showAddDialog = false
                 }) { Text("Save") }
             },

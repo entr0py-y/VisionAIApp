@@ -1,5 +1,6 @@
 package com.visionaid.app.ui.home
 
+import com.visionaid.app.data.remote.PipelineSettings
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.lifecycle.ViewModel
@@ -27,7 +28,8 @@ data class HomeUiState(
     val showAuthModal: Boolean = false,
     val authError: String? = null,
     val isLoading: Boolean = false,
-    val sseConnected: Boolean = false
+    val sseConnected: Boolean = false,
+    val serverOnline: Boolean? = null
 )
 
 class HomeViewModel(
@@ -40,7 +42,12 @@ class HomeViewModel(
     private val prefs: SharedPreferences = context.getSharedPreferences("vision_aid_prefs", Context.MODE_PRIVATE)
 
     private val _uiState = MutableStateFlow(
-        HomeUiState(currentUser = prefs.getString("currentUser", "User") ?: "User")
+        HomeUiState(
+            currentUser = prefs.getString("currentUser", "User") ?: "User",
+            isDarkTheme = prefs.getBoolean("darkTheme", false),
+            speechRate = prefs.getFloat("speechRate", 1.0f),
+            selectedPersona = PipelineSettings.persona,
+        )
     )
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
@@ -62,6 +69,10 @@ class HomeViewModel(
             }
         }
         
+        viewModelScope.launch {
+            healthRepo.serverOnline.collect { online -> _uiState.update { it.copy(serverOnline = online) } }
+        }
+
         // Observe Real-Time SSE Connectivity
         viewModelScope.launch {
             sseService.isConnected.collect { connected ->
@@ -131,14 +142,17 @@ class HomeViewModel(
     }
 
     fun setSpeechRate(rate: Float) {
+        prefs.edit().putFloat("speechRate", rate).apply()
         _uiState.update { it.copy(speechRate = rate) }
     }
 
     fun toggleDarkTheme(isDark: Boolean) {
+        prefs.edit().putBoolean("darkTheme", isDark).apply()
         _uiState.update { it.copy(isDarkTheme = isDark) }
     }
 
     fun setPersona(persona: String) {
+        PipelineSettings.persona = persona
         _uiState.update { it.copy(selectedPersona = persona) }
     }
 

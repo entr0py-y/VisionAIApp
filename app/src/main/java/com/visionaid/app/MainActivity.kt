@@ -17,6 +17,7 @@ import androidx.compose.runtime.getValue
 import com.google.android.gms.location.LocationServices
 import com.visionaid.app.data.remote.LocalHardwareHubService
 import com.visionaid.app.data.remote.NetworkClient
+import com.visionaid.app.data.remote.PipelineSettings
 import com.visionaid.app.data.remote.SseGhostClickService
 import com.visionaid.app.data.repository.DeviceHealthRepository
 import com.visionaid.app.domain.router.RouterEngine
@@ -104,6 +105,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PipelineSettings.init(applicationContext)
         enableEdgeToEdge()
         
         ttsManager = TtsManager(this)
@@ -127,7 +129,8 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.CAMERA,
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.ACCESS_FINE_LOCATION,
-            Manifest.permission.ACCESS_COARSE_LOCATION
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.SEND_SMS
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

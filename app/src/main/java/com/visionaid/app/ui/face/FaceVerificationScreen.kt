@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.visionaid.app.data.face.FaceMemoryRepository
 import com.visionaid.app.data.face.FaceProfile
+import com.visionaid.app.data.face.FaceVoteTracker
 import com.visionaid.app.util.TtsManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,7 +64,9 @@ fun FaceVerificationScreen(
     var previewView by remember { mutableStateOf<PreviewView?>(null) }
     var matchedProfile by remember { mutableStateOf<FaceProfile?>(null) }
     var matchScore by remember { mutableFloatStateOf(0f) }
+    var runnerUpScore by remember { mutableFloatStateOf(0f) }
     var statusText by remember { mutableStateOf("Point camera at a face...") }
+    val voteTracker = remember { FaceVoteTracker(windowSize = 5, requiredVotes = 3) }
     var isChecking by remember { mutableStateOf(false) }
 
     var lastTtsTimestamp by remember { mutableLongStateOf(0L) }
@@ -86,6 +89,8 @@ fun FaceVerificationScreen(
         isChecking = false
         matchedProfile = null
         matchScore = 0f
+        runnerUpScore = 0f
+        voteTracker.reset()
         statusText = if (lensFacing == CameraSelector.LENS_FACING_FRONT) {
             "Front camera: look at the screen"
         } else {
@@ -109,7 +114,8 @@ fun FaceVerificationScreen(
             .also { analyzer ->
                 analyzer.setAnalyzer(cameraExecutor) { imageProxy ->
                     val now = System.currentTimeMillis()
-                    if (isChecking || now - lastCheckTime < 800) {
+                    // Frequent checks so the 3-of-5 vote settles within ~2 seconds.
+                    if (isChecking || now - lastCheckTime < 350) {
                         imageProxy.close()
                         return@setAnalyzer
                     }
@@ -128,18 +134,30 @@ fun FaceVerificationScreen(
                         }
 
                         coroutineScope.launch {
-                            val match = repository.recognizeFaceInBitmap(rotatedBitmap)
+                            val frameMatches = repository.recognizeAllFacesInBitmap(rotatedBitmap)
                             withContext(Dispatchers.Main) {
-                                if (match != null) {
-                                    matchedProfile = match.first
-                                    matchScore = match.second
-                                    statusText = "Matched: ${match.first.name} (${(match.second * 100).toInt()}%)"
+                                val matches = voteTracker.addFrame(frameMatches)
+                                if (matches.isNotEmpty()) {
+                                    val topMatch = matches.maxByOrNull { it.second }!!
+                                    matchedProfile = topMatch.first
+                                    matchScore = topMatch.second
+                                    runnerUpScore = topMatch.runnerUpScore
+
+                                    val names = matches.map { it.first.name }.distinct()
+                                    val namesDetail = matches.joinToString(", ") { "${it.first.name} (${it.confidencePercent}%)" }
+                                    statusText = "Matched: $namesDetail"
+
+                                    val spokenNames = when (names.size) {
+                                        1 -> "${names[0]} recognized."
+                                        2 -> "${names[0]} and ${names[1]} recognized."
+                                        else -> "${names.joinToString(", ")} recognized."
+                                    }
 
                                     val announceNow = System.currentTimeMillis()
-                                    if (lastAnnouncedName != match.first.name || announceNow - lastTtsTimestamp > 4000) {
+                                    if (lastAnnouncedName != spokenNames || announceNow - lastTtsTimestamp > 4000) {
                                         lastTtsTimestamp = announceNow
-                                        lastAnnouncedName = match.first.name
-                                        ttsManager.speak("${match.first.name} recognized.")
+                                        lastAnnouncedName = spokenNames
+                                        ttsManager.speak(spokenNames)
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                             vibrator.vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE))
                                         }
@@ -147,7 +165,12 @@ fun FaceVerificationScreen(
                                 } else {
                                     matchedProfile = null
                                     matchScore = 0f
-                                    statusText = "No registered face recognized"
+                                    runnerUpScore = 0f
+                                    statusText = if (frameMatches.isNotEmpty()) {
+                                        "Confirming ${frameMatches.first().profile.name}..."
+                                    } else {
+                                        "No registered face recognized"
+                                    }
                                 }
                                 isChecking = false
                             }
@@ -302,13 +325,15 @@ fun FaceVerificationScreen(
                         Spacer(modifier = Modifier.width(16.dp))
                         Column {
                             Text(
-                                text = matchedProfile!!.name,
+                                text = statusText.removePrefix("Matched: "),
                                 color = Color.White,
-                                fontSize = 20.sp,
+                                fontSize = if (statusText.contains(",")) 16.sp else 20.sp,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Biometric Match: ${(matchScore * 100).toInt()}% Confidence",
+                                text = "Score %.2f · next %.2f · needs %.2f".format(
+                                    matchScore, runnerUpScore, repository.matchThreshold
+                                ),
                                 color = Color(0xFF00E676),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold

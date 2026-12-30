@@ -13,6 +13,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.google.gson.JsonParser
+import com.visionaid.app.data.remote.Personas
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.receiveAsFlow
+import com.visionaid.app.data.remote.AiPipeline
+import com.visionaid.app.data.remote.PipelineSettings
 import com.visionaid.app.data.model.ChatMessageItem
 import com.visionaid.app.data.model.ChatRequest
 import com.visionaid.app.data.model.HardwareCameraRequest
@@ -29,6 +35,7 @@ import com.visionaid.app.util.TtsManager
 import android.graphics.BitmapFactory
 import android.util.Base64
 import com.visionaid.app.data.face.FaceMemoryRepository
+import com.visionaid.app.data.face.FaceMatchResult
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -42,6 +49,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.Locale
+import kotlin.math.roundToInt
 import java.util.UUID
 
 sealed class ChatEvent {
@@ -80,6 +88,12 @@ class ChatViewModel(
     private val _chatEvents = MutableSharedFlow<ChatEvent>()
     val chatEvents: SharedFlow<ChatEvent> = _chatEvents.asSharedFlow()
 
+    // Buffered, so a request made while no screen is listening yet (chat still opening, or closed)
+    // is still handled instead of being lost.
+    private val _cameraRequests = Channel<String>(Channel.BUFFERED)
+    /** Prompts that need a photo from the phone's own camera. MainScreen takes the photo. */
+    val cameraRequests: Flow<String> = _cameraRequests.receiveAsFlow()
+
     private var speechRecognizer: SpeechRecognizer? = null
     private var lastProcessedTranscript: String = ""
     private var lastProcessedTime: Long = 0L
@@ -110,6 +124,9 @@ class ChatViewModel(
                     }
                     is HardwareIntakeEvent.CameraFrameReceived -> {
                         healthRepo?.markCamOnline()
+                    }
+                    is HardwareIntakeEvent.SosTriggered -> {
+                        closeChat()
                     }
                 }
             }
@@ -200,7 +217,10 @@ class ChatViewModel(
 
         addMessage(ChatMessage(sender = "user", text = transcript))
         
-        routerEngine.dispatch(transcript, pregenText) { action ->
+        // The cloud voice route also writes a Groq reply. With another engine selected, only
+        // its transcript is used, and the reply comes from that engine.
+        val pregen = if (PipelineSettings.pipeline == AiPipeline.GROQ) pregenText else ""
+        routerEngine.dispatch(transcript, pregen) { action ->
             when (action) {
                 is IntentAction.GeneralChat -> {
                     if (action.pregenResponse.isNullOrBlank()) {
@@ -240,6 +260,11 @@ class ChatViewModel(
         _uiState.update { it.copy(isOpen = false) }
     }
 
+    private fun say(text: String) {
+        addMessage(ChatMessage(sender = "ai", text = text))
+        ttsManager.speak(text)
+    }
+
     fun addMessage(message: ChatMessage) {
         _uiState.update { it.copy(messages = it.messages + message) }
     }
@@ -256,6 +281,11 @@ class ChatViewModel(
         ttsManager.stop()
         _uiState.update { it.copy(isRecording = true) }
 
+        // Speculative Pre-warm: capture ESP32-CAM frame immediately while user is speaking
+        if (LocalHardwareHubService.isCameraConnected()) {
+            LocalHardwareHubService.triggerCameraCapture()
+        }
+
         if (speechRecognizer == null) {
             speechRecognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
             speechRecognizer?.setRecognitionListener(object : RecognitionListener {
@@ -270,6 +300,11 @@ class ChatViewModel(
                 override fun onError(error: Int) {
                     Log.e("ChatViewModel", "Speech recognizer error: $error")
                     _uiState.update { it.copy(isRecording = false, isProcessing = false) }
+                    if (error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                        ttsManager.speak("I didn't catch that.")
+                    } else if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        ttsManager.speak("I need microphone permission to listen.")
+                    }
                 }
 
                 override fun onResults(results: Bundle?) {
@@ -377,8 +412,9 @@ class ChatViewModel(
                     val imageUrl = body.image?.let { img ->
                         if (img.startsWith("data:")) img else "data:image/jpeg;base64,$img"
                     }
+                    val spokenDesc = sanitizeForSpeech(desc)
                     addMessage(ChatMessage(sender = "ai", text = desc, imageUrl = imageUrl))
-                    ttsManager.speak(desc)
+                    ttsManager.speak(spokenDesc)
                     _uiState.update { it.copy(isProcessing = false) }
                     return
                 }
@@ -398,7 +434,47 @@ class ChatViewModel(
         // Priority 2: Silent Phone Camera Frame Capture ONLY when completely disconnected from ESP32-CAM (standalone mode)
         Log.d("ChatViewModel", "No hardware camera detected. Using phone camera capture...")
         _uiState.update { it.copy(isProcessing = false) }
-        _chatEvents.emit(ChatEvent.TriggerPhoneCamera(prompt))
+        _cameraRequests.send(prompt)
+    }
+
+    /**
+     * Converts raw ultrasonic distance in cm to natural visual and spoken phrases.
+     */
+    private fun formatDistanceDescription(distanceCm: Float?): Pair<String, String>? {
+        if (distanceCm == null || distanceCm <= 0f || distanceCm > 400f) return null
+        val cm = distanceCm.roundToInt()
+        val visual: String
+        val spoken: String
+        when {
+            cm < 30 -> {
+                visual = "about ${cm} cm away (very close)"
+                spoken = "about ${cm} centimetres away, very close"
+            }
+            cm < 100 -> {
+                visual = "about ${cm} cm away"
+                spoken = "about ${cm} centimetres away"
+            }
+            else -> {
+                val meters = String.format(Locale.US, "%.1f", cm / 100.0)
+                visual = "about $meters metres away"
+                spoken = "about $meters metres away"
+            }
+        }
+        return Pair(visual, spoken)
+    }
+
+    /**
+     * Strips accuracy / confidence percentages (e.g. "(85%)", "(58% match)", "82%") from spoken text
+     * so that accuracy is strictly shown visually in the chat UI and NEVER read aloud by TTS.
+     * Also converts "cm" to "centimetres" for natural spoken cadence.
+     */
+    private fun sanitizeForSpeech(text: String): String {
+        return text
+            .replace(Regex("""\s*\(\s*\d+%\s*(?:match|hunch|accuracy|confidence)?\s*\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*\b\d+%\s*(?:match|hunch|accuracy|confidence)?\b""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\b(\d+)\s*cm\b""", RegexOption.IGNORE_CASE), "$1 centimetres")
+            .replace(Regex("""\s{2,}"""), " ")
+            .trim()
     }
 
     fun analyzeLocalPhoneImage(base64: String, prompt: String = "Describe what is in front of me") {
@@ -406,20 +482,18 @@ class ChatViewModel(
         _uiState.update { it.copy(isProcessing = true) }
 
         viewModelScope.launch {
-            var recognizedPersonName: String? = null
+            val faceMatches = mutableListOf<FaceMatchResult>()
             try {
                 if (faceMemoryRepo != null) {
                     val cleanBase64 = if (base64.contains(",")) base64.substringAfter(",") else base64
                     val bytes = Base64.decode(cleanBase64, Base64.DEFAULT)
                     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     if (bitmap != null) {
-                        Log.i("ChatViewModel", "Running local face recognition on image (${bitmap.width}x${bitmap.height})...")
-                        val match = faceMemoryRepo.recognizeFaceInBitmap(bitmap)
-                        if (match != null) {
-                            recognizedPersonName = match.first.name
-                            Log.i("ChatViewModel", "Biometric face match found: $recognizedPersonName (Score: ${match.second})")
-                        } else {
-                            Log.i("ChatViewModel", "No registered face matched in image.")
+                        Log.i("ChatViewModel", "Running local multi-face recognition on image (${bitmap.width}x${bitmap.height})...")
+                        val matches = faceMemoryRepo.recognizeAllFacesInBitmap(bitmap)
+                        for (match in matches) {
+                            faceMatches.add(match)
+                            Log.i("ChatViewModel", "Biometric face match found: ${match.profile.name} (Score: ${match.score}, ${match.confidencePercent}%, Hunch: ${match.isHunch})")
                         }
                     }
                 }
@@ -427,9 +501,27 @@ class ChatViewModel(
                 Log.w("ChatViewModel", "Face recognition error: ${e.message}")
             }
 
+            // Retrieve live ultrasonic distance from local hub or health repo
+            val ultrasonicDist = LocalHardwareHubService.getLatestUltrasonicDistance()
+                ?: healthRepo?.healthState?.value?.ultrasonicDist
+            val distPair = formatDistanceDescription(ultrasonicDist)
+
             try {
-                val effectivePrompt = if (recognizedPersonName != null) {
-                    "$prompt. IMPORTANT: The person standing in front is recognized as $recognizedPersonName. Please explicitly name $recognizedPersonName in your response and describe what they are doing and what else is around."
+                // Natural names for LLM reasoning (NO PERCENTAGES IN PROMPT so LLM does not speak numbers)
+                val spokenNames = faceMatches.map { it.profile.name }
+                val namesPhrase = when (spokenNames.size) {
+                    0 -> null
+                    1 -> spokenNames[0]
+                    2 -> "${spokenNames[0]} and ${spokenNames[1]}"
+                    else -> spokenNames.joinToString(", ")
+                }
+
+                val distHint = distPair?.let { " The ultrasonic depth sensor measures them at ${it.first}." } ?: ""
+                val effectivePrompt = if (namesPhrase != null) {
+                    val plural = if (faceMatches.size > 1) "people standing in front are recognized as $namesPhrase" else "person standing in front is recognized as $namesPhrase"
+                    "$prompt. IMPORTANT: The $plural.$distHint Please explicitly mention $namesPhrase and their distance in your response, and describe what they are doing. Do NOT include any percentages or confidence scores."
+                } else if (distPair != null) {
+                    "$prompt. Nearest object distance from ultrasonic sensor: ${distPair.first}."
                 } else {
                     prompt
                 }
@@ -437,30 +529,86 @@ class ChatViewModel(
                 val response = apiService.analyzeVision(
                     VisionRequest(image = dataUri, prompt = effectivePrompt, source = "phone")
                 )
+
                 if (response.isSuccessful && response.body() != null) {
-                    var desc = response.body()?.description ?: "No description available."
-                    if (recognizedPersonName != null && !desc.contains(recognizedPersonName, ignoreCase = true)) {
-                        desc = "$recognizedPersonName is standing in front of you. $desc"
+                    val desc = response.body()?.description ?: "No description available."
+                    var displayDesc = desc
+
+                    if (faceMatches.isNotEmpty()) {
+                        // In visual chat message, decorate each person with their percentage: e.g. "Mehul (86%)" or "Mehul (58%)"
+                        for (match in faceMatches) {
+                            val name = match.profile.name
+                            val percentTag = "$name (${match.confidencePercent}%)"
+                            if (displayDesc.contains(name, ignoreCase = true)) {
+                                displayDesc = displayDesc.replace(Regex("\\b$name\\b", RegexOption.IGNORE_CASE), percentTag)
+                            }
+                        }
+
+                        val mentionsName = faceMatches.any { displayDesc.contains(it.profile.name, ignoreCase = true) }
+                        val mentionsDist = distPair != null && (displayDesc.contains(Regex("""\b(?:\d+\s*(?:cm|centimetre|centimeter|m|meter|metre)s?)\b""", RegexOption.IGNORE_CASE)))
+
+                        if (!mentionsName) {
+                            val prefix = if (faceMatches.size == 1) {
+                                val m = faceMatches[0]
+                                val distStr = distPair?.let { " is ${it.first} in front of you" } ?: " is in front of you"
+                                "${m.profile.name} (${m.confidencePercent}%)$distStr."
+                            } else {
+                                val distStr = distPair?.let { " are ${it.first} in front of you" } ?: " are in front of you"
+                                "${faceMatches.joinToString(" and ") { "${it.profile.name} (${it.confidencePercent}%)" }}$distStr."
+                            }
+                            displayDesc = "$prefix $displayDesc"
+                        } else if (distPair != null && !mentionsDist) {
+                            val distNote = if (faceMatches.size == 1) "They are ${distPair.first}." else "They are ${distPair.first}."
+                            displayDesc = "$displayDesc $distNote"
+                        }
+                    } else if (distPair != null && !displayDesc.contains(Regex("""\b(?:\d+\s*(?:cm|centimetre|centimeter|m|meter|metre)s?)\b""", RegexOption.IGNORE_CASE))) {
+                        displayDesc = "$displayDesc (Nearest distance: ${distPair.first})"
                     }
-                    addMessage(ChatMessage(sender = "ai", text = desc, imageUrl = dataUri))
-                    ttsManager.speak(desc)
+
+                    // TTS: Strip any percentages before speaking so accuracy is NEVER spoken aloud
+                    val spokenDesc = sanitizeForSpeech(displayDesc)
+
+                    addMessage(ChatMessage(sender = "ai", text = displayDesc, imageUrl = dataUri))
+                    ttsManager.speak(spokenDesc)
                 } else {
-                    if (recognizedPersonName != null) {
-                        val fallbackText = "$recognizedPersonName is standing in front of you."
-                        addMessage(ChatMessage(sender = "ai", text = fallbackText, imageUrl = dataUri))
-                        ttsManager.speak(fallbackText)
+                    // Fallback when vision model does not return description
+                    val displayFallback = if (faceMatches.isNotEmpty()) {
+                        if (faceMatches.size == 1) {
+                            val m = faceMatches[0]
+                            val distStr = distPair?.let { " about ${it.first} away" } ?: ""
+                            "${m.profile.name} (${m.confidencePercent}%)$distStr is standing in front of you."
+                        } else {
+                            val distStr = distPair?.let { " about ${it.first} away" } ?: ""
+                            "${faceMatches.joinToString(" and ") { "${it.profile.name} (${it.confidencePercent}%)" }}$distStr are standing in front of you."
+                        }
+                    } else if (distPair != null) {
+                        "An object is ${distPair.first} in front of you."
                     } else {
-                        addMessage(ChatMessage(sender = "ai", text = "Could not analyze the scene."))
+                        "Could not analyze the scene."
                     }
+                    val spokenFallback = sanitizeForSpeech(displayFallback)
+                    addMessage(ChatMessage(sender = "ai", text = displayFallback, imageUrl = dataUri))
+                    ttsManager.speak(spokenFallback)
                 }
             } catch (e: Exception) {
-                if (recognizedPersonName != null) {
-                    val fallbackText = "$recognizedPersonName is standing in front of you."
-                    addMessage(ChatMessage(sender = "ai", text = fallbackText, imageUrl = dataUri))
-                    ttsManager.speak(fallbackText)
+                val displayFallback = if (faceMatches.isNotEmpty()) {
+                    if (faceMatches.size == 1) {
+                        val m = faceMatches[0]
+                        val distStr = distPair?.let { " about ${it.first} away" } ?: ""
+                        if (m.isHunch) "Looks like ${m.profile.name} (${m.confidencePercent}%)$distStr standing in front of you."
+                        else "${m.profile.name} (${m.confidencePercent}%)$distStr is standing in front of you."
+                    } else {
+                        val distStr = distPair?.let { " about ${it.first} away" } ?: ""
+                        "${faceMatches.joinToString(" and ") { "${it.profile.name} (${it.confidencePercent}%)" }}$distStr are standing in front of you."
+                    }
+                } else if (distPair != null) {
+                    "An object is ${distPair.first} in front of you."
                 } else {
-                    addMessage(ChatMessage(sender = "ai", text = "Network error analyzing image."))
+                    "Network error analyzing image."
                 }
+                val spokenFallback = sanitizeForSpeech(displayFallback)
+                addMessage(ChatMessage(sender = "ai", text = displayFallback, imageUrl = dataUri))
+                ttsManager.speak(spokenFallback)
             } finally {
                 _uiState.update { it.copy(isProcessing = false) }
             }
@@ -469,8 +617,11 @@ class ChatViewModel(
 
     private suspend fun sendMessageInternal(text: String) {
         try {
-            val history = _uiState.value.messages.map { ChatMessageItem(role = if (it.sender == "user") "user" else "assistant", content = it.text) }
-            val req = ChatRequest(message = text, history = history)
+            // The message being sent is already the last entry; the server adds it again itself.
+            val past = _uiState.value.messages.dropLast(1).takeLast(8)
+            val history = past.map { ChatMessageItem(role = if (it.sender == "user") "user" else "assistant", content = it.text) }
+            val persona = PipelineSettings.persona
+            val req = ChatRequest(message = text, history = history, persona = persona, systemPrompt = Personas.style(persona))
             val response = apiService.chat(req)
             if (response.isSuccessful && response.body() != null) {
                 val rawStr = response.body()!!.string()
@@ -483,11 +634,11 @@ class ChatViewModel(
                 addMessage(ChatMessage(sender = "ai", text = aiText))
                 ttsManager.speak(aiText)
             } else {
-                addMessage(ChatMessage(sender = "ai", text = "Sorry, I couldn't reach the server."))
+                say("Sorry, I couldn't reach the server. Please try again.")
             }
         } catch (e: Exception) {
             Log.e("ChatViewModel", "Error sending chat message", e)
-            addMessage(ChatMessage(sender = "ai", text = "Network error occurred."))
+            say("I couldn't connect. Check the internet and try again.")
         } finally {
             _uiState.update { it.copy(isProcessing = false) }
         }

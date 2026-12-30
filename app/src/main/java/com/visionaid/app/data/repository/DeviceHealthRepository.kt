@@ -20,6 +20,10 @@ class DeviceHealthRepository(private val apiService: VisionApiService) {
     private val _healthState = MutableStateFlow<HealthResponse?>(null)
     val healthState: StateFlow<HealthResponse?> = _healthState.asStateFlow()
 
+    private val _serverOnline = MutableStateFlow<Boolean?>(null)
+    /** Whether the cloud server answered the last check; null before the first one. */
+    val serverOnline: StateFlow<Boolean?> = _serverOnline.asStateFlow()
+
     private val scope = CoroutineScope(Dispatchers.IO + Job())
     private var isPolling = false
 
@@ -70,12 +74,14 @@ class DeviceHealthRepository(private val apiService: VisionApiService) {
             while (isActive && isPolling) {
                 try {
                     val response = apiService.getHealth()
+                    _serverOnline.value = response.isSuccessful
                     if (response.isSuccessful) {
                         lastRemoteHealth = response.body()
                     } else {
                         Log.e("HealthRepo", "Error fetching health: ${response.code()}")
                     }
                 } catch (e: Exception) {
+                    _serverOnline.value = false
                     Log.e("HealthRepo", "Exception fetching health", e)
                 }
                 updateConsolidatedHealth()

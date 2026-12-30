@@ -29,13 +29,16 @@ data class AuthResponse(
 
 data class ChatMessageItem(
     val role: String,
-    val content: String
+    val content: String,
+    // The cloud server reads `text`; the phone engines read `content`.
+    val text: String = content
 )
 
 data class ChatRequest(
     val message: String,
     val persona: String? = null,
     val history: List<ChatMessageItem>? = null,
+    val systemPrompt: String? = null,
     val username: String? = null
 )
 
@@ -46,7 +49,8 @@ data class ChatResponse(
 )
 
 data class ClassifyRequest(
-    val text: String
+    // The server expects `message`; sending `text` made every check fail and fall back to chat.
+    val message: String
 )
 
 data class ClassifyResponse(

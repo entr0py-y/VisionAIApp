@@ -2,20 +2,29 @@ package com.visionaid.app.ui.settings
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.visionaid.app.data.remote.NetworkClient
+import com.visionaid.app.data.remote.Personas
+import com.visionaid.app.ui.common.Hairline
+import com.visionaid.app.ui.common.FlatCard
+import com.visionaid.app.ui.common.Morph
+import com.visionaid.app.ui.common.ReadingRow
+import com.visionaid.app.ui.common.SectionLabel
+import com.visionaid.app.ui.common.Segmented
+import com.visionaid.app.ui.common.morph
 import com.visionaid.app.ui.home.HomeUiState
+import com.visionaid.app.ui.theme.Vt
 import com.visionaid.app.util.TtsManager
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     uiState: HomeUiState,
@@ -23,128 +32,98 @@ fun SettingsScreen(
     onSpeechRateChange: (Float) -> Unit,
     onPersonaChange: (String) -> Unit,
     onLogout: () -> Unit,
-    ttsManager: TtsManager
+    ttsManager: TtsManager,
 ) {
-    val scrollState = rememberScrollState()
-
+    val c = Vt.colors
     Column(
-        modifier = Modifier
+        Modifier
             .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+            .verticalScroll(rememberScrollState())
+            .statusBarsPadding()
+            .padding(horizontal = 24.dp)
+            .padding(top = 48.dp, bottom = 24.dp)
+            .navigationBarsPadding()
+            .padding(bottom = 96.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp),
     ) {
-        Text("Settings", fontSize = 28.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onBackground)
+        Text(
+            "Settings", style = MaterialTheme.typography.displayLarge, color = c.display,
+            modifier = Modifier.morph(Morph.TITLE, text = true).semantics { heading() },
+        )
 
-        Card(
-            shape = MaterialTheme.shapes.medium,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                // Theme Toggle
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Dark Mode", fontSize = 16.sp)
-                    Switch(
-                        checked = uiState.isDarkTheme, 
-                        onCheckedChange = onThemeToggle,
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = Color.White,
-                            checkedTrackColor = Color.Black,
-                            uncheckedThumbColor = Color.Black,
-                            uncheckedTrackColor = Color(0xFFE0E0E0)
-                        )
-                    )
+        Column {
+            SectionLabel("AI engine")
+            FlatCard(Modifier.fillMaxWidth()) {
+            AiEngineCard()
+            }
+        }
+
+        Column {
+            SectionLabel("Voice")
+            FlatCard(Modifier.fillMaxWidth()) {
+            Text("Speaking speed  ${String.format("%.1f", uiState.speechRate)}×", style = MaterialTheme.typography.bodyMedium, color = c.text)
+            Slider(
+                value = uiState.speechRate,
+                onValueChange = onSpeechRateChange,
+                onValueChangeFinished = { ttsManager.speak("This is how fast I'll talk.") },
+                valueRange = 0.5f..2.0f,
+                steps = 14,
+                colors = SliderDefaults.colors(thumbColor = c.text, activeTrackColor = c.text, inactiveTrackColor = c.paper, activeTickColor = c.background, inactiveTickColor = c.edge),
+            )
+            Spacer(Modifier.height(14.dp))
+            Text("How Vision talks", style = MaterialTheme.typography.bodyMedium, color = c.text, modifier = Modifier.padding(bottom = 10.dp))
+            Segmented(
+                Personas.all, uiState.selectedPersona,
+                { when (it) { "Friendly Companion" -> "Friendly"; "Direct Navigator" -> "Direct"; else -> "Calm" } },
+                onPersonaChange,
+            )
+            }
+        }
+
+        Column {
+            SectionLabel("Appearance")
+            FlatCard(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 56.dp)
+                    .toggleable(value = uiState.isDarkTheme, role = Role.Switch, onValueChange = onThemeToggle),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Dark", style = MaterialTheme.typography.bodyMedium, color = c.text)
+                    Text(if (uiState.isDarkTheme) "Moonshine" else "Sunlight", style = MaterialTheme.typography.bodySmall, color = c.muted)
                 }
-                
-                HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
-
-                // Speech Rate
-                Text("Speech Rate: ${String.format("%.1f", uiState.speechRate)}x", fontSize = 16.sp)
-                
-                val mainSliderColor = if (uiState.isDarkTheme) Color.White else Color.Black
-                val inactiveSliderColor = if (uiState.isDarkTheme) Color(0xFF444444) else Color(0xFFE0E0E0)
-
-                Slider(
-                    value = uiState.speechRate,
-                    onValueChange = { onSpeechRateChange(it) },
-                    onValueChangeFinished = {
-                        ttsManager.speak("Testing speech rate.")
-                    },
-                    valueRange = 0.5f..2.0f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = mainSliderColor,
-                        activeTrackColor = mainSliderColor,
-                        inactiveTrackColor = inactiveSliderColor
-                    )
+                Switch(
+                    checked = uiState.isDarkTheme, onCheckedChange = null,
+                    colors = SwitchDefaults.colors(checkedThumbColor = c.background, checkedTrackColor = c.text, uncheckedThumbColor = c.edge, uncheckedTrackColor = c.paper, uncheckedBorderColor = c.edge),
                 )
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
-
-                // Persona Picker
-                Text("AI Persona", fontSize = 16.sp, modifier = Modifier.padding(bottom = 8.dp))
-                val personas = listOf("Vision AID Assistant", "Friendly Companion", "Direct Navigator")
-                
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    personas.forEach { persona ->
-                        FilterChip(
-                            selected = uiState.selectedPersona == persona,
-                            onClick = { onPersonaChange(persona) },
-                            label = { Text(persona) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = if (uiState.isDarkTheme) Color.White else Color.Black,
-                                selectedLabelColor = if (uiState.isDarkTheme) Color.Black else Color.White
-                            )
-                        )
-                    }
-                }
+            }
             }
         }
 
-        // Diagnostics
-        Card(
-            shape = MaterialTheme.shapes.medium,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Diagnostic Status", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Text("Server URL: ${NetworkClient.baseUrl}", fontSize = 14.sp)
-                Text("SSE Connection: ${if (uiState.sseConnected) "Connected" else "Waiting..."}", fontSize = 14.sp)
-                Text("Ultrasonic: ${uiState.ultrasonicDistance ?: "N/A"} cm", fontSize = 14.sp)
-                Text("PIR Motion: ${uiState.pirMotion ?: "N/A"}", fontSize = 14.sp)
+        Column {
+            SectionLabel("Diagnostics")
+            FlatCard(Modifier.fillMaxWidth()) {
+            ReadingRow("Server", NetworkClient.baseUrl.removePrefix("https://").trimEnd('/'), uiState.serverOnline)
+            Hairline()
+            ReadingRow("Live updates", if (uiState.sseConnected) "Connected" else "Waiting", uiState.sseConnected)
+            Hairline()
+            ReadingRow("Distance", uiState.ultrasonicDistance?.takeIf { uiState.isMicOnline }?.let { "${it.toInt()} cm" } ?: "No reading", uiState.isMicOnline && uiState.ultrasonicDistance != null)
+            Hairline()
+            ReadingRow("Motion sensor", if (uiState.isMicOnline && uiState.pirMotion != null) (if (uiState.pirMotion) "Moving" else "Still") else "No reading", uiState.isMicOnline && uiState.pirMotion != null)
             }
         }
 
-        // Account / Logout Card
-        Card(
-            shape = MaterialTheme.shapes.medium,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Account", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                Text("Logged in as: ${uiState.currentUser}", fontSize = 15.sp)
-                
-                if (uiState.currentUser != "User") {
-                    Button(
-                        onClick = onLogout,
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                        shape = MaterialTheme.shapes.medium
-                    ) {
-                        Text("Log Out", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
+        Column {
+            SectionLabel("Account")
+            FlatCard(Modifier.fillMaxWidth()) {
+            Text(if (uiState.currentUser != "User") "Signed in as ${uiState.currentUser}" else "Not signed in", style = MaterialTheme.typography.bodyMedium, color = c.text)
+            if (uiState.currentUser != "User") {
+                Spacer(Modifier.height(12.dp))
+                OutlinedButton(onClick = onLogout, modifier = Modifier.heightIn(min = 48.dp)) { Text("Log out", color = c.danger) }
+            }
             }
         }
-
-        Spacer(modifier = Modifier.height(24.dp))
     }
 }

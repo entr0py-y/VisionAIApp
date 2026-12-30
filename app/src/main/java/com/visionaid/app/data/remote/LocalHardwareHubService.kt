@@ -43,6 +43,7 @@ sealed class HardwareIntakeEvent {
     object MicPing : HardwareIntakeEvent()
     object CamPing : HardwareIntakeEvent()
     data class SensorTelemetry(val distanceCm: Float?, val pirMotion: Boolean?) : HardwareIntakeEvent()
+    object SosTriggered : HardwareIntakeEvent()
 }
 
 class LocalHardwareHubService : Service() {
@@ -63,6 +64,18 @@ class LocalHardwareHubService : Service() {
 
         private var lastCamPingTimestamp: Long = 0L
         private var lastMicPingTimestamp: Long = 0L
+
+        @Volatile
+        var latestDistanceCm: Float? = null
+            private set
+        @Volatile
+        var latestDistanceTimestamp: Long = 0L
+            private set
+
+        fun getLatestUltrasonicDistance(): Float? {
+            val now = System.currentTimeMillis()
+            return if (now - latestDistanceTimestamp < 15000L) latestDistanceCm else null
+        }
 
         var latestCameraFrame: String? = null
             private set
@@ -232,11 +245,16 @@ class LocalHardwareHubService : Service() {
 
         override fun onMessage(conn: WebSocket, message: String) {
             when {
+                message == "SOS_TRIGGER" || message == "SOS" -> {
+                    Log.w("LocalHardwareHub", "★★★ HARDWARE TRIPLE-TAP SOS TRIGGERED! ★★★")
+                    onEvent(HardwareIntakeEvent.SosTriggered)
+                }
                 message == "START" -> {
                     micConnection = conn
                     isRecording = true
                     audioBuffer.reset()
-                    Log.d("LocalHardwareHub", "MIC started recording PCM stream")
+                    Log.d("LocalHardwareHub", "MIC started recording PCM stream - pre-warming camera capture")
+                    triggerCameraCapture()
                     onEvent(HardwareIntakeEvent.MicPing)
                 }
                 message == "STOP" -> {
@@ -306,6 +324,10 @@ class LocalHardwareHubService : Service() {
                             val rawU = json.optDouble("u", -1.0)
                             if (rawU > 0) rawU.toFloat() else null
                         } else null
+                        if (u != null) {
+                            latestDistanceCm = u
+                            latestDistanceTimestamp = System.currentTimeMillis()
+                        }
                         val p = json.optInt("p", 0) == 1
                         onEvent(HardwareIntakeEvent.SensorTelemetry(u, p))
                         onEvent(HardwareIntakeEvent.MicPing)

@@ -23,6 +23,32 @@ class PeopleViewModel(
             ttsManager.speak("Removed $name from memory.")
         }
     }
+
+    fun removeStaleProfiles() {
+        viewModelScope.launch {
+            val removed = repository.removeStaleProfiles()
+            ttsManager.speak("Removed $removed old ${if (removed == 1) "scan" else "scans"}. Please add them again.")
+        }
+    }
+
+    fun clearAllProfiles() {
+        viewModelScope.launch {
+            repository.clearAllProfiles()
+            ttsManager.speak("All faces cleared from memory.")
+        }
+    }
+
+    fun enrollFromPhoto(name: String, bitmap: Bitmap, onResult: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            val (success, message) = repository.enrollFaceFromBitmap(name, bitmap)
+            if (success) {
+                ttsManager.speak("$name added to memory successfully!")
+            } else {
+                ttsManager.speak(message)
+            }
+            onResult(success, message)
+        }
+    }
 }
 
 class PeopleViewModelFactory(

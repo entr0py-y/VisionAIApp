@@ -2,10 +2,12 @@ package com.visionaid.app.ui.chat
 
 import android.graphics.BitmapFactory
 import android.util.Base64
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.*
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -14,234 +16,125 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.CameraAlt
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.visionaid.app.util.SilentCameraManager
-import kotlinx.coroutines.launch
+import com.visionaid.app.ui.common.Hairline
+import com.visionaid.app.ui.common.TopBar
+import com.visionaid.app.ui.common.Morph
+import com.visionaid.app.ui.common.morph
+import com.visionaid.app.ui.theme.Vt
 
 @Composable
 fun AiChatScreen(
-    viewModel: ChatViewModel, 
+    viewModel: ChatViewModel,
+    listenOnOpen: Boolean,
+    onListenStarted: () -> Unit,
     onClose: () -> Unit,
-    isDarkTheme: Boolean = false
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val listState = rememberLazyListState()
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val coroutineScope = rememberCoroutineScope()
+    val c = Vt.colors
     var inputText by remember { mutableStateOf("") }
 
-    // Dock background colors: #E8E8E3 (Light) / #161616 (Dark)
-    val dockColor = if (isDarkTheme) Color(0xFF161616) else Color(0xFFE8E8E3)
-    val inputBarColor = if (isDarkTheme) Color(0xFF252525) else Color(0xFFFFFFFF)
-    val contentColor = if (isDarkTheme) Color.White else Color.Black
-
-    // Observe Chat Events for Silent CameraX Frame Capture
-    LaunchedEffect(Unit) {
-        viewModel.chatEvents.collect { event ->
-            when (event) {
-                is ChatEvent.TriggerPhoneCamera -> {
-                    coroutineScope.launch {
-                        val base64Frame = SilentCameraManager.captureFrameToTempFile(context, lifecycleOwner)
-                        if (!base64Frame.isNullOrBlank()) {
-                            viewModel.analyzeLocalPhoneImage(base64Frame, event.prompt)
-                        } else {
-                            viewModel.sendMessage(event.prompt)
-                        }
-                    }
-                }
-                else -> {}
-            }
+    // Opened from "Talk to Vision": start listening once the morph has landed.
+    LaunchedEffect(listenOnOpen) {
+        if (listenOnOpen) {
+            kotlinx.coroutines.delay(350)
+            viewModel.startListening(context)
+            onListenStarted()
         }
     }
 
-    // Smooth Auto-scroll on new message
     LaunchedEffect(uiState.messages.size, uiState.isProcessing) {
-        if (uiState.messages.isNotEmpty()) {
-            coroutineScope.launch {
-                listState.animateScrollToItem(uiState.messages.size - 1)
-            }
-        }
+        val last = uiState.messages.size + if (uiState.isProcessing) 1 else 0
+        if (last > 0) listState.animateScrollToItem(last - 1)
     }
 
-    // Exact Insets Calculation: Flush right above soft keyboard when open, or above gesture bar when closed
-    val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
-    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomPadding = if (imeBottom > 0.dp) imeBottom else navBottom
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.matchParentSize().morph(Morph.page("chat")))
+        Column(Modifier.fillMaxSize().statusBarsPadding().imePadding().navigationBarsPadding()) {
+            TopBar("Chat", Morph.pageTitle("chat"), onClose)
+            Hairline()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding()
-    ) {
-        // Header with smooth Back button ripple
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Vision AID Assistant", 
-                fontSize = 22.sp, 
-                fontWeight = FontWeight.Bold, 
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onBackground)
-            }
-        }
-
-        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.1f))
-
-        // Message List with Item Animations
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            items(uiState.messages) { message ->
-                AnimatedVisibility(
-                    visible = true,
-                    enter = fadeIn(animationSpec = tween(250)) + slideInVertically(
-                        initialOffsetY = { 40 },
-                        animationSpec = spring(dampingRatio = Spring.DampingRatioLowBouncy)
-                    )
-                ) {
-                    MessageBubble(message)
-                }
-            }
-            if (uiState.isProcessing) {
-                item {
-                    TypingIndicator()
-                }
-            }
-        }
-
-        // Bottom Message Bar: Flush on top of soft keyboard or gesture bar
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = bottomPadding),
-            color = dockColor,
-            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-            tonalElevation = 0.dp
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // Camera Button (Prioritizes ESP32-CAM via Local Hub, fallback to phone camera)
-                IconButton(
-                    onClick = {
-                        viewModel.triggerCameraDirectly()
+                if (uiState.messages.isEmpty()) {
+                    item(key = "empty") {
+                        Column(Modifier.animateItem().padding(top = 24.dp)) {
+                            Text("Ask anything.", style = MaterialTheme.typography.displayMedium, color = c.display)
+                            Spacer(Modifier.height(8.dp))
+                            Text("Say \"what's in front of me\" and I'll look through the camera.", style = MaterialTheme.typography.bodyLarge, color = c.muted)
+                        }
                     }
-                ) {
-                    Icon(
-                        Icons.Default.CameraAlt, 
-                        contentDescription = "Camera Scan", 
-                        tint = contentColor
+                }
+                items(uiState.messages, key = { it.id }) { message ->
+                    Box(Modifier.animateItem()) { MessageBubble(message) }
+                }
+                if (uiState.isProcessing) item(key = "typing") { Box(Modifier.animateItem()) { TypingIndicator() } }
+            }
+
+            // Input bar. On Home it was the Talk button.
+            Row(
+                Modifier
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .fillMaxWidth()
+                    .morph(Morph.TALK)
+                    .clip(RoundedCornerShape(30.dp))
+                    .background(c.surface)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = { viewModel.triggerCameraDirectly() }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Default.CameraAlt, contentDescription = "Look through the camera", tint = c.text)
+                }
+                Box(Modifier.weight(1f).padding(horizontal = 4.dp), contentAlignment = Alignment.CenterStart) {
+                    if (inputText.isEmpty()) Text("Ask something", style = MaterialTheme.typography.bodyLarge, color = c.muted)
+                    BasicTextField(
+                        value = inputText,
+                        onValueChange = { inputText = it },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = c.text),
+                        cursorBrush = SolidColor(c.text),
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).wrapContentHeight(Alignment.CenterVertically)
+                            .semantics { contentDescription = "Message" },
                     )
                 }
-
-                // Text Input Bar
-                OutlinedTextField(
-                    value = inputText,
-                    onValueChange = { inputText = it },
-                    placeholder = { Text("Ask something...", color = contentColor.copy(alpha = 0.5f)) },
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = inputBarColor,
-                        unfocusedContainerColor = inputBarColor,
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = contentColor,
-                        unfocusedTextColor = contentColor
-                    ),
-                    maxLines = 3
-                )
-
-                // Mic Button (Inline with glowing pulsing red ring when recording)
-                val isRecording = uiState.isRecording
-                val infiniteTransition = rememberInfiniteTransition()
-                val pulseScale by infiniteTransition.animateFloat(
-                    initialValue = 1f,
-                    targetValue = if (isRecording) 1.2f else 1f,
-                    animationSpec = infiniteRepeatable(
-                        animation = tween(600, easing = LinearEasing),
-                        repeatMode = RepeatMode.Reverse
-                    ),
-                    label = "mic_pulse"
-                )
-
-                IconButton(
-                    onClick = {
-                        if (uiState.isRecording) {
-                            viewModel.stopListening()
-                        } else {
-                            viewModel.startListening(context)
-                        }
-                    },
-                    modifier = Modifier
-                        .graphicsLayer {
-                            scaleX = if (isRecording) pulseScale else 1f
-                            scaleY = if (isRecording) pulseScale else 1f
-                        }
-                        .background(
-                            color = if (isRecording) Color(0xFFE53935) else Color.Transparent,
-                            shape = CircleShape
-                        )
-                ) {
-                    Icon(
-                        Icons.Default.Mic, 
-                        contentDescription = "Voice Input", 
-                        tint = if (isRecording) Color.White else contentColor
-                    )
-                }
-
-                // Send Button with Vision Query Interception
-                IconButton(
-                    onClick = {
-                        val textToSend = inputText.trim()
-                        inputText = ""
-                        viewModel.sendMessage(textToSend)
-                    },
-                    enabled = inputText.isNotBlank() && !uiState.isProcessing
-                ) {
-                    Icon(
-                        Icons.Default.Send, 
-                        contentDescription = "Send",
-                        tint = if (inputText.isNotBlank()) contentColor else contentColor.copy(alpha = 0.3f)
-                    )
+                if (inputText.isBlank()) {
+                    MicButton(recording = uiState.isRecording) {
+                        if (uiState.isRecording) viewModel.stopListening() else viewModel.startListening(context)
+                    }
+                } else {
+                    FilledIconButton(
+                        onClick = { val t = inputText.trim(); inputText = ""; viewModel.sendMessage(t) },
+                        enabled = !uiState.isProcessing,
+                        modifier = Modifier.size(48.dp),
+                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = c.text, contentColor = c.background),
+                    ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
                 }
             }
         }
@@ -249,93 +142,65 @@ fun AiChatScreen(
 }
 
 @Composable
-fun MessageBubble(message: ChatMessage) {
-    val isUser = message.sender == "user"
-    
-    // Robust Base64 Image Decoder into Bitmap
-    val bitmap = remember(message.imageUrl) {
-        if (!message.imageUrl.isNullOrBlank()) {
-            try {
-                val raw = message.imageUrl
-                val cleanB64 = if (raw.contains(",")) raw.substringAfter(",") else raw
-                val bytes = Base64.decode(cleanB64.trim(), Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            } catch (e: Exception) {
-                null
-            }
-        } else null
-    }
+private fun MicButton(recording: Boolean, onClick: () -> Unit) {
+    val c = Vt.colors
+    val pulse = rememberInfiniteTransition(label = "mic")
+    val scale by pulse.animateFloat(1f, if (recording) 1.12f else 1f, infiniteRepeatable(tween(650, easing = LinearEasing), RepeatMode.Reverse), label = "micScale")
+    FilledIconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp).graphicsLayer { scaleX = scale; scaleY = scale },
+        colors = IconButtonDefaults.filledIconButtonColors(
+            containerColor = if (recording) c.danger else c.text,
+            contentColor = if (recording) c.onDanger else c.background,
+        ),
+    ) { Icon(if (recording) Icons.Default.Stop else Icons.Default.Mic, contentDescription = if (recording) "Stop listening" else "Talk") }
+}
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
-    ) {
+@Composable
+fun MessageBubble(message: ChatMessage) {
+    val c = Vt.colors
+    val isUser = message.sender == "user"
+    val bitmap = remember(message.imageUrl) {
+        message.imageUrl?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching {
+                val bytes = Base64.decode(raw.substringAfter(",", raw).trim(), Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }.getOrNull()
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start) {
         Column(
-            modifier = Modifier
-                .widthIn(max = 290.dp)
-                .clip(
-                    RoundedCornerShape(
-                        topStart = 20.dp,
-                        topEnd = 20.dp,
-                        bottomStart = if (isUser) 20.dp else 4.dp,
-                        bottomEnd = if (isUser) 4.dp else 20.dp
-                    )
-                )
-                .background(if (isUser) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.surfaceVariant)
-                .padding(12.dp)
+            Modifier
+                .widthIn(max = 300.dp)
+                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = if (isUser) 20.dp else 6.dp, bottomEnd = if (isUser) 6.dp else 20.dp))
+                .background(if (isUser) c.text else c.surface)
+                .padding(14.dp)
+                .then(if (!isUser) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier),
         ) {
             if (bitmap != null) {
                 Image(
-                    bitmap = bitmap.asImageBitmap(),
-                    contentDescription = "Analyzed image frame",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .padding(bottom = 8.dp)
+                    bitmap.asImageBitmap(), contentDescription = "Photo that was described", contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxWidth().height(180.dp).clip(RoundedCornerShape(14.dp)),
                 )
+                Spacer(Modifier.height(10.dp))
             }
-            Text(
-                text = message.text,
-                color = if (isUser) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.onSurface,
-                fontSize = 16.sp,
-                lineHeight = 22.sp
-            )
+            Text(message.text, style = MaterialTheme.typography.bodyLarge, color = if (isUser) c.background else c.text)
         }
     }
 }
 
 @Composable
 fun TypingIndicator() {
+    val c = Vt.colors
+    val t = rememberInfiniteTransition(label = "typing")
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        horizontalArrangement = Arrangement.Start
+        Modifier.clip(RoundedCornerShape(20.dp)).background(c.surface).padding(horizontal = 16.dp, vertical = 14.dp)
+            .semantics { contentDescription = "Vision is thinking" },
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        val infiniteTransition = rememberInfiniteTransition()
-        val alpha by infiniteTransition.animateFloat(
-            initialValue = 0.3f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(600, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "typing"
-        )
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                repeat(3) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)))
-                }
-            }
+        repeat(3) { i ->
+            val a by t.animateFloat(0.25f, 1f, infiniteRepeatable(tween(520, delayMillis = i * 140, easing = LinearEasing), RepeatMode.Reverse), label = "dot$i")
+            Box(Modifier.size(7.dp).clip(CircleShape).background(c.muted.copy(alpha = a)))
         }
     }
 }

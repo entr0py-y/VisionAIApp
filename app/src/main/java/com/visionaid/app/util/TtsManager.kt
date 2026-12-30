@@ -12,6 +12,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
     private var tts: TextToSpeech? = null
     private var isInitialized = false
     private var pendingText: String? = null
+    private var rate = 1.0f
     private var onStartAction: (() -> Unit)? = null
     private var onDoneAction: (() -> Unit)? = null
 
@@ -22,6 +23,7 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
     override fun onInit(status: Int) {
         if (status == TextToSpeech.SUCCESS) {
             tts?.language = Locale.US
+            tts?.setSpeechRate(rate)
             isInitialized = true
             
             tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -50,6 +52,12 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         } else {
             Log.e("TtsManager", "TTS Initialization failed")
         }
+    }
+
+    /** 1.0 is normal speed. The Settings slider used to change nothing; now it is applied here. */
+    fun setSpeechRate(value: Float) {
+        rate = value
+        tts?.setSpeechRate(value)
     }
 
     fun speak(text: String, onStart: () -> Unit = {}, onDone: () -> Unit = {}) {
