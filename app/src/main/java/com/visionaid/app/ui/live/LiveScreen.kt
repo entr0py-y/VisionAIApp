@@ -1,6 +1,17 @@
 package com.visionaid.app.ui.live
 
 import android.Manifest
+import androidx.compose.ui.unit.sp
+import com.visionaid.app.util.ObjectDetector
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.foundation.Canvas
+import android.graphics.RectF
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -76,6 +87,48 @@ private fun fingerprint(frame: Bitmap): IntArray {
 
 private fun differs(a: IntArray, b: IntArray) = a.indices.sumOf { abs(a[it] - b[it]) } / a.size > 6
 
+/** Speaks what the detector sees, without chattering: new things, nearby things, at most every 2 s. */
+private class Announcer {
+    private val lastSaid = HashMap<String, Long>()
+    private var lastAny = 0L
+    private var lastBuzz = 0L
+
+    private val important = setOf(
+        "person", "bicycle", "car", "motorcycle", "bus", "truck", "train", "dog", "cat", "horse", "cow",
+        "chair", "bench", "couch", "dining table", "bed", "potted plant", "fire hydrant", "stop sign",
+        "traffic light", "toilet", "suitcase", "backpack", "umbrella", "sink", "refrigerator", "tv",
+    )
+
+    private fun name(label: String) = when (label) {
+        "dining table" -> "table"; "tv" -> "TV"; "cell phone" -> "phone"; "potted plant" -> "plant"
+        "couch" -> "sofa"; "motorcycle" -> "motorbike"; else -> label
+    }
+
+    /** Returns a sentence to speak, or null. Also buzzes when something is very close straight ahead. */
+    fun next(found: List<ObjectDetector.Detection>, vibrator: Vibrator, maySpeak: Boolean): String? {
+        val now = System.currentTimeMillis()
+        val ranked = found.map { d ->
+            val cx = d.box.centerX()
+            val where = when { cx < 0.35f -> "on your left"; cx > 0.65f -> "on your right"; else -> "ahead" }
+            val h = d.box.height()
+            val near = when { h > 0.6f -> "very close"; h > 0.35f -> "close"; else -> null }
+            val weight = (if (d.label in important) 2f else 1f) * (1f + h * 2f) * (if (where == "ahead") 1.5f else 1f)
+            Triple(d, "${name(d.label).replaceFirstChar { it.uppercase() }} $where${near?.let { ", $it" } ?: ""}.", weight)
+        }.filter { (d, _, _) -> d.label in important || d.box.height() > 0.35f }
+            .sortedByDescending { it.third }
+
+        if (ranked.any { (d, s, _) -> d.box.height() > 0.6f && s.contains("ahead") } && now - lastBuzz > 1500) {
+            vibrator.vibrate(VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE))
+            lastBuzz = now
+        }
+        if (!maySpeak || now - lastAny < 2200) return null
+        val pick = ranked.firstOrNull { (_, sentence, _) -> now - (lastSaid[sentence] ?: 0L) > 8000 } ?: return null
+        lastSaid[pick.second] = now
+        lastAny = now
+        return pick.second
+    }
+}
+
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 fun LiveScreen(
@@ -107,8 +160,16 @@ fun LiveScreen(
     }
     val watching by rememberUpdatedState(speak && !busy)
 
+    // The backup: the detector on the phone, used whenever the laptop doesn't answer.
+    var backup by remember { mutableStateOf(false) }
+    var detections by remember { mutableStateOf(emptyList<ObjectDetector.Detection>()) }
+    var frameSize by remember { mutableStateOf(Size(3f, 4f)) }
+    var hasDetector by remember { mutableStateOf(true) }
+    val announcer = remember { Announcer() }
+
     // One frame at a time goes to the laptop. The next one is taken only after the last warning has
-    // been spoken, so what is said is always about what the camera sees now.
+    // been spoken, so what is said is always about what the camera sees now. When the laptop doesn't
+    // answer, the detector on the phone takes over and the laptop is tried again every few seconds.
     LaunchedEffect(owner, hasCamera) {
         if (!hasCamera) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -123,41 +184,47 @@ fun LiveScreen(
             }
             while (true) {
                 delay(250)
-                if (!watching || ttsManager.isSpeaking) continue
+                // The backup talks often, so it mustn't hold up the next try at the laptop.
+                if (!watching || (!backup && ttsManager.isSpeaking)) continue
                 val frame = latestFrame.get() ?: continue
                 val started = SystemClock.elapsedRealtime()
                 if (started - frameAt.get() > 1000) continue // the camera has stopped sending
+                if (backup && started - sentAt < 5000) continue
                 val look = fingerprint(frame)
                 // A view that hasn't changed isn't sent over and over; it only uses up the plan.
                 if (working == true && seen?.let { differs(it, look) } == false && started - sentAt < 6000) continue
                 if (started - warnedAt > 15000) previous = "" // still there after a while: worth repeating
+                sentAt = started
                 val result = withContext(Dispatchers.IO) {
                     runCatching { Laptop.live(SilentCameraManager.encode(frame, maxDim = 512, quality = 60), previous) }
                 }
                 val warning = result.getOrNull()
                 if (warning == null) {
-                    // Silence must never be mistaken for an open path.
+                    // Silence must never be mistaken for an open path, so say what is watching now.
                     if (working != false && watching) {
                         vibrator.vibrate(VibrationEffect.createOneShot(400, VibrationEffect.DEFAULT_AMPLITUDE))
-                        announce("Live view isn't working. I can't see right now.")
+                        announce(
+                            if (hasDetector) "Using basic live view. It can't see stairs, walls or doors."
+                            else "Live view isn't working. I can't see right now.",
+                        )
                     }
                     working = false
-                    delay(3000)
+                    backup = hasDetector
+                    if (!hasDetector) delay(3000)
                     continue
                 }
-                val resumed = when (working) { null -> "Live view is on. "; false -> "Live view is back. "; true -> "" }
+                val resumed = when (working) { null -> "Live view is on. "; false -> "Full live view is back. "; true -> "" }
                 working = true
+                backup = false
+                detections = emptyList()
                 seen = look
-                sentAt = started
                 if (!watching) continue // paused, or asked something else, while waiting
-                val late = SystemClock.elapsedRealtime() - started > 4000
-                val say = if (late) "" else warning.say
-                if (say.isNotEmpty()) {
+                if (warning.say.isNotEmpty()) {
                     if (warning.urgent) vibrator.vibrate(VibrationEffect.createOneShot(150, VibrationEffect.DEFAULT_AMPLITUDE))
-                    previous = say
+                    previous = warning.say
                     warnedAt = started
                 }
-                (resumed + say).trim().takeIf { it.isNotEmpty() }?.let(::announce)
+                (resumed + warning.say).trim().takeIf { it.isNotEmpty() }?.let(::announce)
             }
         }
     }
@@ -174,6 +241,8 @@ fun LiveScreen(
 
     if (hasCamera) {
         DisposableEffect(owner) {
+            val detector = runCatching { ObjectDetector(context) }.getOrNull()
+            hasDetector = detector != null
             val worker = Executors.newSingleThreadExecutor()
             val main = ContextCompat.getMainExecutor(context)
             val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
@@ -183,11 +252,25 @@ fun LiveScreen(
                 .build()
             analysis.setAnalyzer(worker) { image ->
                 try {
-                    if (SystemClock.elapsedRealtime() - frameAt.get() < 200) return@setAnalyzer
+                    // About 8 checks a second when the phone is detecting by itself.
+                    if (SystemClock.elapsedRealtime() - frameAt.get() < if (backup) 120 else 200) return@setAnalyzer
                     val raw = image.toBitmap()
                     val angle = image.imageInfo.rotationDegrees
-                    latestFrame.set(if (angle != 0) Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(angle.toFloat()) }, true) else raw)
+                    val upright = if (angle != 0) Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(angle.toFloat()) }, true) else raw
+                    latestFrame.set(upright)
                     frameAt.set(SystemClock.elapsedRealtime())
+                    if (!backup) return@setAnalyzer
+                    val found = runCatching { detector?.detect(upright) }.getOrNull().orEmpty()
+                    val sentence = if (watching) announcer.next(found, vibrator, maySpeak = !ttsManager.isSpeaking) else null
+                    main.execute {
+                        if (!backup) return@execute
+                        frameSize = Size(upright.width.toFloat(), upright.height.toFloat())
+                        detections = found
+                        if (sentence != null) {
+                            lastSpoken = sentence
+                            ttsManager.speakNext(sentence) // never cuts off the notice that the view changed
+                        }
+                    }
                 } finally {
                     image.close()
                 }
@@ -215,6 +298,7 @@ fun LiveScreen(
                 previewView.setOnTouchListener(null)
                 provider?.unbind(preview, analysis)
                 analysis.clearAnalyzer()
+                worker.execute { detector?.close() }
                 worker.shutdown()
             }
         }
@@ -224,6 +308,25 @@ fun LiveScreen(
         Box(Modifier.matchParentSize().morph(Morph.page("live")).background(Color.Black))
         if (hasCamera) {
             AndroidView({ previewView }, Modifier.fillMaxSize().semantics { contentDescription = "Camera view" })
+            val measurer = rememberTextMeasurer()
+            val boxColor = Color(0xFFFFFFFF)
+            Canvas(Modifier.fillMaxSize()) {
+                val scale = maxOf(size.width / frameSize.width, size.height / frameSize.height)
+                val dx = (size.width - frameSize.width * scale) / 2f
+                val dy = (size.height - frameSize.height * scale) / 2f
+                fun map(r: RectF) = androidx.compose.ui.geometry.Rect(
+                    r.left * frameSize.width * scale + dx, r.top * frameSize.height * scale + dy,
+                    r.right * frameSize.width * scale + dx, r.bottom * frameSize.height * scale + dy,
+                )
+                if (backup) detections.forEach { d ->
+                    val rect = map(d.box)
+                    drawRoundRect(boxColor, rect.topLeft, rect.size, CornerRadius(14f), style = Stroke(width = 2.dp.toPx()))
+                    val text = measurer.measure(d.label, TextStyle(fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, color = Color(0xFF111111)))
+                    val tag = Offset(rect.left, (rect.top - text.size.height - 10f).coerceAtLeast(0f))
+                    drawRoundRect(boxColor, tag, Size(text.size.width + 16f, text.size.height + 8f), CornerRadius(8f))
+                    drawText(text, topLeft = tag + Offset(8f, 4f))
+                }
+            }
         } else {
             Column(
                 Modifier.fillMaxSize().background(c.background).padding(32.dp),
@@ -274,7 +377,7 @@ fun LiveScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(when { busy -> "LOOKING…"; !speak -> "PAUSED"; else -> "LAST SAID" }, style = MaterialTheme.typography.labelMedium, color = c.muted, modifier = Modifier.weight(1f))
+                Text(when { busy -> "LOOKING…"; !speak -> "PAUSED"; backup -> "BASIC VIEW"; else -> "LAST SAID" }, style = MaterialTheme.typography.labelMedium, color = c.muted, modifier = Modifier.weight(1f))
                 distanceCm?.takeIf { it > 0f && it <= 400f }?.let {
                     Text("${it.toInt()} cm ahead", style = MaterialTheme.typography.labelMedium, color = c.accent)
                 }

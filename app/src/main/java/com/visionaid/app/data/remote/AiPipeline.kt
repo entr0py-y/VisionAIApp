@@ -187,8 +187,8 @@ object Laptop {
     /** What to say about one camera frame: [say] is empty when there is nothing new. */
     data class LiveWarning(val say: String, val urgent: Boolean)
 
-    // An old warning is worse than none, so a live frame gives up quickly.
-    private val liveHttp by lazy { http.newBuilder().callTimeout(7, TimeUnit.SECONDS).build() }
+    // An old warning is worse than none, and the phone's own detector is waiting to take over.
+    private val liveHttp by lazy { http.newBuilder().callTimeout(4, TimeUnit.SECONDS).build() }
 
     fun live(image: String, previous: String): LiveWarning {
         val key = PipelineSettings.laptopKey.ifBlank { throw EngineException("No laptop access key is set") }
