@@ -1,6 +1,10 @@
 package com.visionaid.app.ui.live
 
 import android.Manifest
+import kotlin.math.roundToInt
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraCharacteristics
+import android.content.Context
 import androidx.compose.ui.unit.sp
 import com.visionaid.app.util.ObjectDetector
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -87,9 +91,36 @@ private fun fingerprint(frame: Bitmap): IntArray {
 
 private fun differs(a: IntArray, b: IntArray) = a.indices.sumOf { abs(a[it] - b[it]) } / a.size > 6
 
-/** Speaks what the detector sees, without chattering: new things, nearby things, at most every 2 s. */
-private class Announcer {
-    private val lastSaid = HashMap<String, Long>()
+/** How much of the world, in metres, the upright picture covers top to bottom at one metre away. */
+private fun viewHeightAtOneMetre(context: Context): Float = runCatching {
+    val manager = context.getSystemService(CameraManager::class.java)
+    val back = manager.cameraIdList.map { manager.getCameraCharacteristics(it) }
+        .first { it.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK }
+    back.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)!!.width /
+        back.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)!![0]
+}.getOrDefault(1.35f)
+
+/** Usual heights in metres, used to guess a distance from how tall something looks. */
+private val usualHeight = mapOf(
+    "person" to 1.65f, "bicycle" to 1f, "car" to 1.5f, "motorcycle" to 1.1f, "bus" to 3f, "truck" to 3f,
+    "train" to 3.5f, "dog" to 0.5f, "cat" to 0.3f, "horse" to 1.6f, "cow" to 1.4f, "chair" to 0.9f,
+    "bench" to 0.85f, "couch" to 0.85f, "dining table" to 0.75f, "bed" to 0.6f, "potted plant" to 0.5f,
+    "fire hydrant" to 0.7f, "stop sign" to 0.75f, "traffic light" to 0.9f, "toilet" to 0.75f,
+    "suitcase" to 0.65f, "backpack" to 0.45f, "handbag" to 0.3f, "umbrella" to 0.8f, "sink" to 0.25f,
+    "refrigerator" to 1.7f, "oven" to 0.85f, "microwave" to 0.3f, "tv" to 0.55f, "laptop" to 0.23f,
+    "bottle" to 0.25f, "cup" to 0.1f, "cell phone" to 0.15f, "book" to 0.23f, "clock" to 0.3f, "vase" to 0.3f,
+)
+
+private fun spokenDistance(metres: Float) = when {
+    metres < 0.75f -> "half a metre"
+    metres < 1.25f -> "1 metre"
+    metres < 2.75f -> "${((metres * 2).roundToInt() / 2f).toString().removeSuffix(".0")} metres"
+    else -> "${metres.roundToInt()} metres"
+}
+
+/** Names what the detector sees and how far it is, one thing at a time, without chattering. */
+private class Announcer(private val viewAtOneMetre: Float) {
+    private val lastSaid = HashMap<String, Pair<Long, Float>>() // label to when and how far
     private var lastAny = 0L
     private var lastBuzz = 0L
 
@@ -104,28 +135,38 @@ private class Announcer {
         "couch" -> "sofa"; "motorcycle" -> "motorbike"; else -> label
     }
 
-    /** Returns a sentence to speak, or null. Also buzzes when something is very close straight ahead. */
+    private class Seen(val label: String, val metres: Float?, val cutOff: Boolean, val ahead: Boolean, val tall: Float)
+
+    /** Returns what to say, or null. Also buzzes when something is very close straight ahead. */
     fun next(found: List<ObjectDetector.Detection>, vibrator: Vibrator, maySpeak: Boolean): String? {
         val now = System.currentTimeMillis()
         val ranked = found.map { d ->
-            val cx = d.box.centerX()
-            val where = when { cx < 0.35f -> "on your left"; cx > 0.65f -> "on your right"; else -> "ahead" }
-            val h = d.box.height()
-            val near = when { h > 0.6f -> "very close"; h > 0.35f -> "close"; else -> null }
-            val weight = (if (d.label in important) 2f else 1f) * (1f + h * 2f) * (if (where == "ahead") 1.5f else 1f)
-            Triple(d, "${name(d.label).replaceFirstChar { it.uppercase() }} $where${near?.let { ", $it" } ?: ""}.", weight)
-        }.filter { (d, _, _) -> d.label in important || d.box.height() > 0.35f }
-            .sortedByDescending { it.third }
+            val tall = d.box.height().coerceAtLeast(0.02f)
+            Seen(
+                label = d.label,
+                metres = usualHeight[d.label]?.let { it / (tall * viewAtOneMetre) },
+                // Running off the picture means it is bigger than it looks, so nearer than the guess.
+                cutOff = d.box.top < 0.02f || d.box.bottom > 0.98f,
+                ahead = d.box.centerX() in 0.35f..0.65f,
+                tall = tall,
+            )
+        }.sortedBy { (it.metres ?: 5f) * (if (it.label in important) 1f else 2f) * (if (it.ahead) 1f else 1.5f) }
 
-        if (ranked.any { (d, s, _) -> d.box.height() > 0.6f && s.contains("ahead") } && now - lastBuzz > 1500) {
+        if (ranked.any { it.ahead && ((it.metres ?: 9f) < 1f || it.tall > 0.6f) } && now - lastBuzz > 1500) {
             vibrator.vibrate(VibrationEffect.createOneShot(60, VibrationEffect.DEFAULT_AMPLITUDE))
             lastBuzz = now
         }
         if (!maySpeak || now - lastAny < 2200) return null
-        val pick = ranked.firstOrNull { (_, sentence, _) -> now - (lastSaid[sentence] ?: 0L) > 8000 } ?: return null
-        lastSaid[pick.second] = now
+        // Said again after a while, or sooner if it has come much closer or gone much further.
+        val pick = ranked.firstOrNull { seen ->
+            val last = lastSaid[seen.label] ?: return@firstOrNull true
+            now - last.first > 8000 || seen.metres != null && (seen.metres / last.second) !in 0.7f..1.4f
+        } ?: return null
+        lastSaid[pick.label] = now to (pick.metres ?: 1f)
         lastAny = now
-        return pick.second
+        val thing = name(pick.label).replaceFirstChar { it.uppercase() }
+        val far = pick.metres?.let { "${if (pick.cutOff) "under" else "about"} ${spokenDistance(it)}" }
+        return listOfNotNull(thing, far).joinToString(", ") + "."
     }
 }
 
@@ -165,7 +206,7 @@ fun LiveScreen(
     var detections by remember { mutableStateOf(emptyList<ObjectDetector.Detection>()) }
     var frameSize by remember { mutableStateOf(Size(3f, 4f)) }
     var hasDetector by remember { mutableStateOf(true) }
-    val announcer = remember { Announcer() }
+    val announcer = remember { Announcer(viewHeightAtOneMetre(context)) }
 
     // One frame at a time goes to the laptop. The next one is taken only after the last warning has
     // been spoken, so what is said is always about what the camera sees now. When the laptop doesn't
