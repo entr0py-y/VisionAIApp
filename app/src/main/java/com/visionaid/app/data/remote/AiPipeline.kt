@@ -184,6 +184,27 @@ object Laptop {
         }
     }
 
+    /** What to say about one camera frame: [say] is empty when there is nothing new. */
+    data class LiveWarning(val say: String, val urgent: Boolean)
+
+    // An old warning is worse than none, so a live frame gives up quickly.
+    private val liveHttp by lazy { http.newBuilder().callTimeout(7, TimeUnit.SECONDS).build() }
+
+    fun live(image: String, previous: String): LiveWarning {
+        val key = PipelineSettings.laptopKey.ifBlank { throw EngineException("No laptop access key is set") }
+        val body = Gson().toJson(mapOf("image" to image, "previous" to previous))
+        val request = Request.Builder().url(url("/api/live")).header("X-Access-Key", key).post(body.toRequestBody(json)).build()
+        try {
+            liveHttp.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw EngineException("The laptop answered with error ${response.code}")
+                val o = JsonParser.parseString(response.body?.string().orEmpty()).asJsonObject
+                return LiveWarning(o.get("say")?.asString.orEmpty(), o.get("urgent")?.asBoolean == true)
+            }
+        } catch (e: java.io.IOException) {
+            throw EngineException("Can't reach your laptop")
+        }
+    }
+
     /** What the app's Claude answers have cost, as JSON from the laptop's running total. */
     fun usage(): String = call(AiPipeline.CLAUDE, Request.Builder().url(url("/api/app/usage")).get())
 

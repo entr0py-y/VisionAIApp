@@ -83,6 +83,8 @@ class TtsManager(context: Context) : TextToSpeech.OnInitListener {
         tts?.speak(text, TextToSpeech.QUEUE_ADD, Bundle().apply { putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, id) }, id)
     }
 
+    val isSpeaking: Boolean get() = isInitialized && tts?.isSpeaking == true
+
     fun stop() {
         if (isInitialized) {
             tts?.stop()
