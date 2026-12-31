@@ -33,7 +33,7 @@ import com.visionaid.app.data.remote.Laptop
 import com.visionaid.app.data.remote.PipelineSettings
 import com.visionaid.app.ui.common.PrimaryButton
 import com.visionaid.app.ui.common.Segmented
-import com.visionaid.app.ui.common.SmoothEasing
+import com.visionaid.app.ui.common.IosEasing
 import com.visionaid.app.ui.theme.Vt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -56,7 +56,7 @@ fun AiEngineCard() {
 
         AnimatedContent(
             engine,
-            transitionSpec = { (fadeIn(tween(220, 80)) togetherWith fadeOut(tween(120))).using(SizeTransform(clip = false) { _, _ -> tween(300, easing = SmoothEasing) }) },
+            transitionSpec = { (fadeIn(tween(220, 80)) togetherWith fadeOut(tween(120))).using(SizeTransform(clip = false) { _, _ -> tween(300, easing = IosEasing) }) },
             label = "engine",
         ) { shown ->
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

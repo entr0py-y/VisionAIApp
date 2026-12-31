@@ -93,6 +93,16 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /** Some phones hold other makers' apps at 60 Hz unless asked; 120 Hz makes movement much smoother. */
+    private fun askForSmoothRefresh() {
+        val screen = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
+        val now = screen?.mode ?: return
+        val best = screen.supportedModes
+            .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight && it.refreshRate <= 121f }
+            .maxByOrNull { it.refreshRate } ?: return
+        window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+    }
+
     private fun getVibratorInstance(): Vibrator {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val vibratorManager = getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager
@@ -107,6 +117,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         PipelineSettings.init(applicationContext)
         enableEdgeToEdge()
+        askForSmoothRefresh()
         
         ttsManager = TtsManager(this)
 

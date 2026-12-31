@@ -69,6 +69,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import com.visionaid.app.ui.common.MORPH_MILLIS
 import com.visionaid.app.ui.common.Morph
 import com.visionaid.app.ui.common.morph
 import com.visionaid.app.ui.theme.Vt
@@ -196,6 +197,7 @@ fun LiveScreen(
     val previewView = remember {
         PreviewView(context).apply {
             scaleType = PreviewView.ScaleType.FILL_CENTER
+            implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             keepScreenOn = true // a screen that sleeps would silently stop the warnings
         }
     }
@@ -282,9 +284,12 @@ fun LiveScreen(
 
     if (hasCamera) {
         DisposableEffect(owner) {
-            val detector = runCatching { ObjectDetector(context) }.getOrNull()
-            hasDetector = detector != null
             val worker = Executors.newSingleThreadExecutor()
+            var detector: ObjectDetector? = null // only touched on the worker
+            worker.execute {
+                detector = runCatching { ObjectDetector(context) }.getOrNull()
+                hasDetector = detector != null
+            }
             val main = ContextCompat.getMainExecutor(context)
             val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
             val analysis = ImageAnalysis.Builder()
@@ -320,12 +325,16 @@ fun LiveScreen(
             var camera: Camera? = null
             var provider: ProcessCameraProvider? = null
             val future = ProcessCameraProvider.getInstance(context)
-            future.addListener({
-                provider = future.get().also {
-                    it.unbindAll()
-                    camera = it.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
-                }
-            }, main)
+            // Opening the camera takes a moment of the drawing thread, so it waits for the page to land.
+            val start = Runnable {
+                future.addListener({
+                    provider = future.get().also {
+                        it.unbindAll()
+                        camera = it.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                    }
+                }, main)
+            }
+            previewView.postDelayed(start, MORPH_MILLIS.toLong())
             // Tap anywhere to focus there; the camera also refocuses continuously by itself.
             previewView.setOnTouchListener { _, event ->
                 if (event.action == MotionEvent.ACTION_UP) {
@@ -337,6 +346,7 @@ fun LiveScreen(
 
             onDispose {
                 previewView.setOnTouchListener(null)
+                previewView.removeCallbacks(start)
                 provider?.unbind(preview, analysis)
                 analysis.clearAnalyzer()
                 worker.execute { detector?.close() }
@@ -345,8 +355,7 @@ fun LiveScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.matchParentSize().morph(Morph.page("live")).background(Color.Black))
+    Box(Modifier.fillMaxSize().morph(Morph.page("live"), page = true).background(Color.Black)) {
         if (hasCamera) {
             AndroidView({ previewView }, Modifier.fillMaxSize().semantics { contentDescription = "Camera view" })
             val measurer = rememberTextMeasurer()
@@ -393,7 +402,6 @@ fun LiveScreen(
             }
             Text(
                 "Live", style = MaterialTheme.typography.headlineMedium, color = Color.White,
-                modifier = Modifier.morph(Morph.pageTitle("live"), text = true),
             )
             Spacer(Modifier.weight(1f))
             FilledIconButton(

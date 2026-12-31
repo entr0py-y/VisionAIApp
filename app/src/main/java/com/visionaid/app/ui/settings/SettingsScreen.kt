@@ -48,7 +48,7 @@ fun SettingsScreen(
     ) {
         Text(
             "Settings", style = MaterialTheme.typography.displayLarge, color = c.display,
-            modifier = Modifier.morph(Morph.TITLE, text = true).semantics { heading() },
+            modifier = Modifier.semantics { heading() },
         )
 
         Column {

@@ -115,9 +115,13 @@ class FaceRecognitionManager(context: Context) {
     /** Stored with each profile; embeddings from a different pipeline are not comparable. */
     val pipelineId: String = "${MODEL.id}/$PREPROCESS_VERSION"
 
-    val isReady: Boolean get() = interpreter != null
+    val isReady: Boolean get() { loader.join(); return interpreter != null }
 
-    init {
+    // The model is 87 MB. Loading it on the drawing thread froze the first screen, so it loads here,
+    // and whatever needs it waits.
+    private val loader = Thread({ load(context.applicationContext) }, "face-model").apply { start() }
+
+    private fun load(context: Context) {
         try {
             val modelBuffer = loadModelFile(context, MODEL.assetName)
             val options = Interpreter.Options().apply { setNumThreads(4) }
@@ -269,6 +273,7 @@ class FaceRecognitionManager(context: Context) {
 
     /** Extracts an L2-normalized embedding from an already aligned face crop. */
     fun extractEmbedding(alignedFace: Bitmap): FloatArray? {
+        loader.join()
         val interp = interpreter ?: run {
             Log.w(tag, "Interpreter not initialized")
             return null
@@ -383,6 +388,7 @@ class FaceRecognitionManager(context: Context) {
     }
 
     fun close() {
+        loader.join()
         interpreter?.close()
         interpreter = null
     }

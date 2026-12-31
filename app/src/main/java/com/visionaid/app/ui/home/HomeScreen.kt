@@ -104,7 +104,6 @@ fun HomeScreen(
                     style = MaterialTheme.typography.titleLarge,
                     color = c.text,
                     modifier = Modifier
-                        .morph(Morph.pageTitle("brand"), text = true)
                         .tapTimes(5, onSecret)
                         .heightIn(min = 48.dp)
                         .wrapContentHeight(),
@@ -141,7 +140,7 @@ fun HomeScreen(
             color = c.display,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.morph(Morph.TITLE, text = true).semantics { heading() },
+            modifier = Modifier.semantics { heading() },
         )
         Spacer(Modifier.height(8.dp))
         val glasses = uiState.isCamOnline || uiState.isMicOnline
@@ -156,7 +155,7 @@ fun HomeScreen(
         PrimaryButton(
             "Talk to Vision",
             onTalk,
-            Modifier.fillMaxWidth().morph(Morph.TALK).heightIn(min = 64.dp),
+            Modifier.fillMaxWidth().morph(Morph.TALK, reflow = true).heightIn(min = 64.dp),
             icon = Icons.Default.Mic,
         )
 
@@ -215,7 +214,6 @@ private fun DestinationCard(d: Destination, modifier: Modifier, onClick: () -> U
                 color = c.text,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.morph(Morph.pageTitle(d.id), text = true),
             )
             Text(d.hint, style = MaterialTheme.typography.bodySmall, color = c.muted, maxLines = 2)
         }

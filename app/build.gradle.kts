@@ -19,8 +19,11 @@ android {
     }
 
     buildTypes {
+        // The build that goes on phones. Debug builds of Compose stutter badly. It is signed with
+        // the debug key so it updates an installed copy without losing saved faces and settings.
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

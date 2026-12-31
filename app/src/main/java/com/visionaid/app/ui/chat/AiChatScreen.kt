@@ -38,6 +38,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.visionaid.app.ui.common.AbstractBackground
 import com.visionaid.app.ui.common.Hairline
 import com.visionaid.app.ui.common.TopBar
 import com.visionaid.app.ui.common.Morph
@@ -47,6 +48,7 @@ import com.visionaid.app.ui.theme.Vt
 @Composable
 fun AiChatScreen(
     viewModel: ChatViewModel,
+    fromTalk: Boolean,
     listenOnOpen: Boolean,
     onListenStarted: () -> Unit,
     onClose: () -> Unit,
@@ -71,10 +73,11 @@ fun AiChatScreen(
         if (last > 0) listState.animateScrollToItem(last - 1)
     }
 
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.matchParentSize().morph(Morph.page("chat")))
+    // One thing grows into this screen: the Chat card, or the Talk button into the input bar.
+    Box(Modifier.fillMaxSize().morph(if (fromTalk) null else Morph.page("chat"), page = true)) {
+        AbstractBackground()
         Column(Modifier.fillMaxSize().statusBarsPadding().imePadding().navigationBarsPadding()) {
-            TopBar("Chat", Morph.pageTitle("chat"), onClose)
+            TopBar("Chat", onClose)
             Hairline()
 
             LazyColumn(
@@ -103,7 +106,7 @@ fun AiChatScreen(
                 Modifier
                     .padding(horizontal = 12.dp, vertical = 10.dp)
                     .fillMaxWidth()
-                    .morph(Morph.TALK)
+                    .morph(if (fromTalk) Morph.TALK else null, page = true, reflow = true)
                     .clip(RoundedCornerShape(30.dp))
                     .background(c.surface)
                     .padding(horizontal = 6.dp, vertical = 6.dp),

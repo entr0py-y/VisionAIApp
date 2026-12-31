@@ -141,7 +141,7 @@ fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modi
 
 /** Round grey back button, the page title beside it, optional actions on the right. */
 @Composable
-fun TopBar(title: String, titleKey: Any?, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
+fun TopBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
     val c = Vt.colors
     Row(
         Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 8.dp),
@@ -155,7 +155,7 @@ fun TopBar(title: String, titleKey: Any?, onBack: () -> Unit, actions: @Composab
             color = c.text,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).morph(titleKey, text = true).semantics { heading() },
+            modifier = Modifier.weight(1f).semantics { heading() },
         )
         actions()
     }

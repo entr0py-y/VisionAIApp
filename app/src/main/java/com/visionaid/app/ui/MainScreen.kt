@@ -19,9 +19,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -78,14 +75,15 @@ import com.visionaid.app.ui.common.Hairline
 import com.visionaid.app.ui.common.AbstractBackground
 import com.visionaid.app.ui.common.ButtonShape
 import com.visionaid.app.ui.common.MORPH_MILLIS
+import com.visionaid.app.ui.common.TabChange
+import com.visionaid.app.ui.common.PageOpen
+import com.visionaid.app.ui.common.PageClose
+import com.visionaid.app.ui.common.IosEasing
 import com.visionaid.app.ui.common.TopBar
 import com.visionaid.app.ui.common.tap
 import com.visionaid.app.ui.common.LocalPageScope
 import com.visionaid.app.ui.common.LocalSharedScope
 import com.visionaid.app.ui.common.Morph
-import com.visionaid.app.ui.common.PageIn
-import com.visionaid.app.ui.common.PageOut
-import com.visionaid.app.ui.common.SmoothEasing
 import com.visionaid.app.ui.common.morph
 import com.visionaid.app.ui.face.PeopleScreen
 import com.visionaid.app.ui.face.PeopleViewModel
@@ -125,6 +123,7 @@ fun MainScreen(
 
     var screen by rememberSaveable { mutableStateOf("home") }
     var listenOnOpen by remember { mutableStateOf(false) }
+    var chatFromTalk by remember { mutableStateOf(false) }
     val current = if (chatUiState.isOpen) "chat" else screen
 
     LaunchedEffect(uiState.speechRate) { ttsManager.setSpeechRate(uiState.speechRate) }
@@ -167,13 +166,20 @@ fun MainScreen(
     }
 
     val c = Vt.colors
-    val homeAccents by animateFloatAsState(if (current == "home") 1f else 0f, tween(MORPH_MILLIS, easing = SmoothEasing), label = "accents")
+    val homeAccents by animateFloatAsState(if (current == "home") 1f else 0f, tween(MORPH_MILLIS, easing = IosEasing), label = "accents")
     Box(Modifier.fillMaxSize()) {
         AbstractBackground(accents = { homeAccents })
         SharedTransitionLayout(Modifier.fillMaxSize()) {
             AnimatedContent(
                 targetState = current,
-                transitionSpec = { PageIn togetherWith PageOut },
+                transitionSpec = {
+                    val tabs = Tabs.map { it.first }
+                    when {
+                        initialState in tabs && targetState in tabs -> TabChange
+                        targetState in tabs -> PageClose
+                        else -> PageOpen
+                    }
+                },
                 label = "screens",
             ) { shown ->
                 CompositionLocalProvider(LocalSharedScope provides this@SharedTransitionLayout, LocalPageScope provides this) {
@@ -181,8 +187,8 @@ fun MainScreen(
                         "home" -> HomeScreen(
                             uiState = uiState,
                             onLogin = { if (uiState.currentUser != "User") screen = "settings" else viewModel.toggleAuthModal() },
-                            onTalk = { listenOnOpen = true; chatViewModel.openChat() },
-                            onOpen = { id -> if (id == "chat") { listenOnOpen = false; chatViewModel.openChat() } else screen = id },
+                            onTalk = { chatFromTalk = true; listenOnOpen = true; chatViewModel.openChat() },
+                            onOpen = { id -> if (id == "chat") { chatFromTalk = false; listenOnOpen = false; chatViewModel.openChat() } else screen = id },
                             onSecret = { screen = "brand" },
                         )
                         "settings" -> SettingsScreen(
@@ -196,6 +202,7 @@ fun MainScreen(
                         "brand" -> SubPage("brand", "Vision AID", onBack = { screen = "home" }) { HiddenScreen() }
                         "chat" -> AiChatScreen(
                             viewModel = chatViewModel,
+                            fromTalk = chatFromTalk,
                             listenOnOpen = listenOnOpen,
                             onListenStarted = { listenOnOpen = false },
                             onClose = { chatViewModel.closeChat() },
@@ -228,8 +235,8 @@ fun MainScreen(
 
         AnimatedVisibility(
             visible = current == "home" || current == "settings",
-            enter = fadeIn(tween(240, 120)) + slideInVertically(tween(320, easing = SmoothEasing)) { it / 2 },
-            exit = fadeOut(tween(120)) + slideOutVertically(tween(220, easing = SmoothEasing)) { it / 2 },
+            enter = fadeIn(tween(220, delayMillis = 100)),
+            exit = fadeOut(tween(100)),
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             QuietNav(selected = screen, onSelect = { screen = it })
@@ -289,13 +296,11 @@ private fun QuietNav(selected: String, onSelect: (String) -> Unit) {
 /** A Home card grows into this page; its title moves into the top bar. */
 @Composable
 private fun SubPage(id: String, title: String, onBack: () -> Unit, content: @Composable () -> Unit) {
-    Column(
-        Modifier
-            .fillMaxSize()
-            .morph(Morph.page(id))
-            .statusBarsPadding(),
-    ) {
-        TopBar(title, Morph.pageTitle(id), onBack)
-        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+    Box(Modifier.fillMaxSize().morph(Morph.page(id), page = true)) {
+        AbstractBackground()
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            TopBar(title, onBack)
+            Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        }
     }
 }
