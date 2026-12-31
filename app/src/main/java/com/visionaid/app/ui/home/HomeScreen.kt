@@ -1,6 +1,16 @@
 package com.visionaid.app.ui.home
 
+import android.os.SystemClock
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,6 +80,7 @@ fun HomeScreen(
     onLogin: () -> Unit,
     onTalk: () -> Unit,
     onOpen: (String) -> Unit,
+    onSecret: () -> Unit,
 ) {
     val c = Vt.colors
     val loggedIn = uiState.currentUser != "User"
@@ -86,7 +97,19 @@ fun HomeScreen(
     ) {
         // Name and account
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Vision AID", style = MaterialTheme.typography.titleLarge, color = c.text, modifier = Modifier.weight(1f))
+            // Five quick taps on the name open the hidden page. No ripple, so it doesn't look like a button.
+            Box(Modifier.weight(1f)) {
+                Text(
+                    "Vision AID",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = c.text,
+                    modifier = Modifier
+                        .morph(Morph.pageTitle("brand"), text = true)
+                        .tapTimes(5, onSecret)
+                        .heightIn(min = 48.dp)
+                        .wrapContentHeight(),
+                )
+            }
             if (loggedIn) {
                 Box(
                     Modifier
@@ -150,6 +173,23 @@ fun HomeScreen(
         Spacer(Modifier.height(32.dp))
         SectionLabel("Right now")
         StatusCard(uiState)
+    }
+}
+
+/** Calls [onDone] after [times] taps, each within a second and a half of the one before. */
+@Composable
+private fun Modifier.tapTimes(times: Int, onDone: () -> Unit): Modifier {
+    val done by rememberUpdatedState(onDone)
+    var count by remember { mutableIntStateOf(0) }
+    var lastTapAt by remember { mutableLongStateOf(0L) }
+    return clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+        val now = SystemClock.uptimeMillis()
+        count = if (now - lastTapAt <= 1_500L) count + 1 else 1
+        lastTapAt = now
+        if (count >= times) {
+            count = 0
+            done()
+        }
     }
 }
 

@@ -241,7 +241,7 @@ fun <T> Segmented(options: List<T>, selected: T, label: (T) -> String, onSelect:
 
 /** Label on the left, value on the right, optional trailing dot. */
 @Composable
-fun ReadingRow(label: String, value: String, on: Boolean? = null, onClick: (() -> Unit)? = null) {
+fun ReadingRow(label: String, value: String, on: Boolean? = null, onClick: (() -> Unit)? = null, dot: Boolean = onClick == null) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -253,7 +253,7 @@ fun ReadingRow(label: String, value: String, on: Boolean? = null, onClick: (() -
     ) {
         Text(label, style = MaterialTheme.typography.bodyMedium, color = Vt.colors.text, modifier = Modifier.weight(1f))
         Text(value, style = MaterialTheme.typography.bodySmall, color = Vt.colors.muted, textAlign = TextAlign.End, modifier = Modifier.weight(1.4f))
-        if (on != null || onClick == null) {
+        if (on != null || dot) {
             Spacer(Modifier.width(2.dp))
             StatusDot(on)
         }

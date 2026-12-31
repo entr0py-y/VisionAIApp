@@ -95,6 +95,7 @@ import com.visionaid.app.ui.home.HomeScreen
 import com.visionaid.app.ui.home.HomeViewModel
 import com.visionaid.app.ui.live.LiveFrame
 import com.visionaid.app.ui.live.LiveScreen
+import com.visionaid.app.ui.settings.HiddenScreen
 import com.visionaid.app.ui.settings.SettingsScreen
 import com.visionaid.app.ui.theme.Vt
 import com.visionaid.app.ui.vision.VisionViewModel
@@ -182,6 +183,7 @@ fun MainScreen(
                             onLogin = { if (uiState.currentUser != "User") screen = "settings" else viewModel.toggleAuthModal() },
                             onTalk = { listenOnOpen = true; chatViewModel.openChat() },
                             onOpen = { id -> if (id == "chat") { listenOnOpen = false; chatViewModel.openChat() } else screen = id },
+                            onSecret = { screen = "brand" },
                         )
                         "settings" -> SettingsScreen(
                             uiState = uiState,
@@ -191,6 +193,7 @@ fun MainScreen(
                             onLogout = { viewModel.logout() },
                             ttsManager = ttsManager,
                         )
+                        "brand" -> SubPage("brand", "Vision AID", onBack = { screen = "home" }) { HiddenScreen() }
                         "chat" -> AiChatScreen(
                             viewModel = chatViewModel,
                             listenOnOpen = listenOnOpen,

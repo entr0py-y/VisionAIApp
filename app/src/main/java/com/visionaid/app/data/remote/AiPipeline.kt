@@ -104,6 +104,11 @@ object PipelineSettings {
         get() = secrets?.getString("laptopKey", "") ?: ""
         set(value) { secrets?.edit()?.putString("laptopKey", value.trim())?.apply() }
 
+    /** The last Claude cost totals the laptop sent, so they still show while it is off. */
+    var usageSeen: String
+        get() = prefs?.getString("usageSeen", "") ?: ""
+        set(value) { prefs?.edit()?.putString("usageSeen", value)?.apply() }
+
     fun report(message: String) {
         _lastReply.value = message
     }
@@ -178,6 +183,9 @@ object Laptop {
             throw EngineException("Can't reach your laptop. Check it's on, on the same Wi-Fi, and running the laptop server")
         }
     }
+
+    /** What the app's Claude answers have cost, as JSON from the laptop's running total. */
+    fun usage(): String = call(AiPipeline.CLAUDE, Request.Builder().url(url("/api/app/usage")).get())
 
     /** Asks the laptop whether this engine is ready. Returns a short status or throws with the reason. */
     fun check(engine: AiPipeline): String {

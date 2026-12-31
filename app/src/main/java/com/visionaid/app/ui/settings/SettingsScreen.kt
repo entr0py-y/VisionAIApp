@@ -52,13 +52,6 @@ fun SettingsScreen(
         )
 
         Column {
-            SectionLabel("AI engine")
-            FlatCard(Modifier.fillMaxWidth()) {
-            AiEngineCard()
-            }
-        }
-
-        Column {
             SectionLabel("Voice")
             FlatCard(Modifier.fillMaxWidth()) {
             Text("Speaking speed  ${String.format("%.1f", uiState.speechRate)}×", style = MaterialTheme.typography.bodyMedium, color = c.text)
